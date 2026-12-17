@@ -123,9 +123,15 @@ function ReflectionScreen() {
         </section>
 
         <section className="space-y-5">
-          <SectionTitle>Вопросы месяца</SectionTitle>
+          <div className="space-y-2">
+            <SectionTitle>Вопросы недели</SectionTitle>
+            <p className="text-sm text-muted-foreground">
+              Посмотри на прошедшую неделю, пойми, что действительно сработало, и определи, какие
+              изменения стоит внести на следующей неделе.
+            </p>
+          </div>
           {REFLECTION_QUESTIONS.map((q) => (
-            <Field key={q.field} label={q.question}>
+            <Field key={q.field} label={q.question} {...("hint" in q ? { hint: q.hint } : {})}>
               <TextField
                 value={answers[q.field] ?? saved?.[q.field] ?? ""}
                 onChange={(value) =>

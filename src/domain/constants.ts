@@ -65,14 +65,25 @@ export const WEEKDAYS: { value: number; short: string }[] = [
 ];
 
 export const REFLECTION_QUESTIONS = [
-  { field: "real_result", question: "Какой реальный результат ты получила?" },
+  { field: "real_result", question: "Что изменилось за неделю?" },
   {
     field: "effective_actions",
-    question: "Какие действия реально привели тебя к этому результату?",
+    question: "Что больше всего помогло тебе к этому прийти?",
   },
-  { field: "obstacles", question: "Что помешало тебе сделать то, что ты планировала?" },
-  { field: "system_change", question: "Что тебе нужно изменить в своей системе?" },
-  { field: "next_experiment", question: "Какое одно изменение ты проверишь в следующем месяце?" },
+  {
+    field: "obstacles",
+    question: "Где ты чаще всего останавливался или сбивался — и что происходило в этот момент?",
+  },
+  {
+    field: "system_change",
+    question:
+      "Что стоит сохранить, убрать или изменить, чтобы достичь лучшего результата на следующей неделе?",
+  },
+  {
+    field: "next_experiment",
+    question: "Какие изменения ты хочешь внедрить на следующей неделе?",
+    hint: "Сформулируй изменения достаточно конкретно, чтобы на следующей неделе можно было понять, сработали они или нет.",
+  },
 ] as const;
 
 export type ReflectionField = (typeof REFLECTION_QUESTIONS)[number]["field"];
