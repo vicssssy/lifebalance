@@ -1,3 +1,4 @@
+import type { Answers, PlanChange } from "@/domain/reflection";
 import type { PlannerRecords } from "@/domain/occurrences";
 import type {
   Action,
@@ -87,6 +88,15 @@ export interface CloudActionConfigurationDraft {
 
 export type CloudWorkspaceOperation =
   | {
+      type: "writeWeek";
+      week: string;
+      timezone: string;
+      mode: "draft" | "complete" | "edit";
+      answers: Answers;
+      revision: number;
+    }
+  | { type: "planWeek"; week: string; timezone: string; changes: PlanChange[] }
+  | {
       type: "createGoal";
       lifeAreaId: string;
       resultText: string;
@@ -98,6 +108,7 @@ export type CloudWorkspaceOperation =
   | { type: "createAction"; draft: CloudActionDraft }
   | {
       type: "updateActionConfiguration";
+      timezone?: string;
       actionId: string;
       draft: CloudActionConfigurationDraft;
     }

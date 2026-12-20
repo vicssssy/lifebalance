@@ -40,6 +40,13 @@ export async function fetchCloudWorkspace(): Promise<CloudWorkspacePayload> {
   return post<CloudWorkspacePayload>({ type: "bootstrap", seedDate: todayKey() });
 }
 
+export async function readJournal<T>(
+  request: { type: "week"; week: string } | { type: "history"; exclude: string; offset: number },
+): Promise<T> {
+  await initialize();
+  return post<T>(request);
+}
+
 export async function mutateCloudWorkspace<T = null>(
   operation: CloudWorkspaceOperation,
 ): Promise<T> {

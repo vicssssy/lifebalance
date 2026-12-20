@@ -186,7 +186,7 @@ async function workspace(t) {
     occurrencesForDate({ ...data.source, goals: data.goals }, day, "history").filter(
       (o) => o.action.id === id,
     );
-  return { read, mutate, create, at, goal, db };
+  return { read, mutate, create, at, goal, db, request };
 }
 
 function newActionDraft({
@@ -217,6 +217,301 @@ function newActionDraft({
     schedules,
   };
 }
+
+const { monday, shiftDay, reviewWeek, weekLabel, weekFacts } = load(
+  path.join(root, "src/domain/reflection.ts"),
+);
+const answers = {
+  real_result: "Получилось",
+  effective_actions: "Отдых",
+  obstacles: null,
+  system_change: null,
+  next_experiment: null,
+};
+const weekWrite = (week, mode, revision = 0, values = answers) => ({
+  type: "writeWeek",
+  week,
+  mode,
+  revision,
+  timezone: "UTC",
+  answers: values,
+});
+const currentMonday = monday(new Date().toISOString().slice(0, 10));
+const previousMonday = shiftDay(currentMonday, -7);
+
+test("Weekly migration leaves a populated monthly journal intact and creates no synthetic weeks", () => {
+  const sql = new DatabaseSync(":memory:");
+  try {
+    for (const file of fs.readdirSync(path.join(root, "migrations")).sort()) {
+      if (file === "0009_weekly_reflections.sql") {
+        sql.exec(`INSERT INTO workspaces(id,seeded_for,created_at,updated_at) VALUES ('old','2026-09-01','2026-09-01','2026-09-01');
+ INSERT INTO reflections(workspace_id,id,month,real_result) VALUES ('old','legacy','2026-09-01','Моя запись');`);
+      }
+      sql.exec(fs.readFileSync(path.join(root, "migrations", file), "utf8"));
+    }
+    assert.equal(
+      sql.prepare("SELECT real_result FROM reflections WHERE id='legacy'").get().real_result,
+      "Моя запись",
+    );
+    assert.equal(sql.prepare("SELECT count(*) AS n FROM weekly_reflections").get().n, 0);
+    assert.deepEqual(sql.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    sql.close();
+  }
+});
+
+test("Reflection calendar: Sunday, missed weeks, local Monday and cross-year period", () => {
+  assert.equal(reviewWeek("2026-12-20"), "2026-12-14");
+  assert.equal(reviewWeek("2026-12-21"), "2026-12-14");
+  assert.equal(monday("2027-01-01"), "2026-12-28");
+  assert.equal(weekLabel("2026-12-28"), "28 декабря 2026 – 3 января 2027");
+  assert.equal(shiftDay("2026-03-23", 7), "2026-03-30");
+});
+
+test("Reflection: open is read-only, partial drafts resume, stale writes and duplicate completion are rejected", async (t) => {
+  const { request, mutate } = await workspace(t);
+  const week = previousMonday;
+  const read = async () => (await request({ type: "week", week })).data;
+  const history = async () =>
+    (await request({ type: "history", exclude: currentMonday, offset: 0 })).data.entries;
+  assert.equal((await read()).entry, null);
+  assert.deepEqual(await history(), []);
+  await mutate(weekWrite(week, "draft"));
+  const draft = (await read()).entry;
+  assert.equal(draft.status, "draft");
+  assert.equal(draft.facts, null);
+  assert.equal(draft.effective_actions, answers.effective_actions);
+  assert.deepEqual(await history(), []);
+  assert.deepEqual((await request({ type: "week", week: currentMonday })).data.drafts, [week]);
+  await mutate(weekWrite(week, "draft", 1, { ...answers, obstacles: "Шум" }));
+  await mutate(weekWrite(week, "draft", 1), 409);
+  await mutate(weekWrite(week, "complete", 2));
+  await mutate(weekWrite(week, "complete"), 409);
+  await mutate(weekWrite(week, "draft", 3), 409);
+  const saved = (await read()).entry;
+  assert.equal(saved.id, draft.id);
+  assert.equal(saved.week_end, shiftDay(week, 6));
+  assert.equal(saved.status, "completed");
+  assert.ok(saved.completed_at);
+  assert.equal((await history()).length, 1);
+  assert.deepEqual((await request({ type: "history", exclude: week, offset: 0 })).data.entries, []);
+  await mutate(weekWrite(shiftDay(currentMonday, 7), "complete"), 400);
+  await mutate(weekWrite(shiftDay(week, 1), "complete"), 400);
+});
+
+test("Reflection: legacy months survive, older weeks can be filled later, paged history is scoped", async (t) => {
+  const { request, mutate, read, db } = await workspace(t);
+  await mutate({
+    type: "saveReflection",
+    month: "2020-12-01",
+    answers: { real_result: "Старый ответ" },
+  });
+  for (let n = 1; n <= 11; n++)
+    await mutate(weekWrite(shiftDay(currentMonday, -7 * n), "complete"));
+  const page = async (offset) =>
+    (await request({ type: "history", exclude: currentMonday, offset })).data;
+  const first = await page(0),
+    second = await page(10);
+  assert.equal(first.more, true);
+  assert.equal(first.entries.length, 10);
+  assert.equal(first.entries[0].period, previousMonday);
+  assert.equal(second.more, false);
+  assert.equal(second.entries[1].kind, "month");
+  assert.equal(second.entries[1].preview, "Старый ответ");
+  assert.equal((await read()).reflections[0].real_result, "Старый ответ");
+  if (db) {
+    const other = await handleWorkspaceApi(
+      new Request("http://localhost/api/workspace", {
+        method: "POST",
+        body: JSON.stringify({ type: "week", week: previousMonday }),
+      }),
+      db,
+    );
+    assert.equal((await other.json()).data.entry, null);
+  }
+});
+
+test("Reflection: weekly snapshot keeps moved, completed and skipped results after Action and text edits", async (t) => {
+  const { request, mutate, create, read } = await workspace(t);
+  const { action, schedule } = await create("regular_action");
+  const week = "2026-09-07",
+    scheduleId = schedule.id;
+  const loadEntry = async () => (await request({ type: "week", week })).data.entry;
+  await mutate({
+    type: "rescheduleOccurrence",
+    scheduleId,
+    fromDate: week,
+    date: "2026-09-08",
+    startTime: "09:00",
+    durationSeconds: 900,
+  });
+  await mutate({
+    type: "setCompletion",
+    scheduleId,
+    actionId: action.id,
+    date: "2026-09-08",
+    status: "completed",
+  });
+  await mutate({ type: "setCompletion", scheduleId, actionId: action.id, date, status: "skipped" });
+  const data = await read();
+  const facts = (until) =>
+    weekFacts({ ...data.source, goals: data.goals }, week, until).find((f) => f.id === action.id);
+  assert.equal(facts(week), undefined);
+  assert.equal(facts(date).planned, 2);
+  await mutate(weekWrite(week, "complete"));
+  const saved = await loadEntry();
+  assert.deepEqual(
+    saved.facts.find((f) => f.id === action.id),
+    { id: action.id, name: action.name, planned: 3, completed: 1, skipped: 1 },
+  );
+  await mutate({
+    type: "updateActionConfiguration",
+    actionId: action.id,
+    draft: recurringConfiguration(action, { ...schedule, weekdays: [4] }, { name: "Другое имя" }),
+  });
+  await mutate(weekWrite(week, "edit", 1, { ...answers, real_result: "Дополнение" }));
+  const updated = await loadEntry();
+  assert.equal(updated.id, saved.id);
+  assert.equal(updated.completed_at, saved.completed_at);
+  assert.equal(updated.real_result, "Дополнение");
+  assert.deepEqual(updated.facts, saved.facts);
+});
+
+for (const onlyWeek of [true, false]) {
+  test(
+    "Reflection plan: effective dates, moves and completion history, temporary=" + onlyWeek,
+    async (t) => {
+      const { mutate, read, at, goal } = await workspace(t);
+      const week = currentMonday,
+        next = shiftDay(week, 7);
+      const create = async () =>
+        (
+          await mutate({
+            type: "createAction",
+            draft: newActionDraft({
+              type: "regular_action",
+              goalId: goal.id,
+              startDate: previousMonday,
+              schedules: [
+                {
+                  repeat_type: "weekly",
+                  weekdays: [1, 3, 5],
+                  start_time: "08:00",
+                  duration_seconds: 600,
+                  scheduled_date: null,
+                },
+              ],
+            }),
+          })
+        ).data;
+      const action = await create(),
+        unchanged = await create();
+      const scheduleId = (await read()).source.schedules.find((s) => s.action_id === action.id).id;
+      await mutate({
+        type: "setCompletion",
+        actionId: action.id,
+        scheduleId,
+        date: previousMonday,
+        status: "completed",
+      });
+      await mutate({
+        type: "rescheduleOccurrence",
+        scheduleId,
+        fromDate: next,
+        date: shiftDay(next, 1),
+        startTime: "12:00",
+        durationSeconds: 1200,
+      });
+      const before = await read();
+      const change = {
+        scheduleId,
+        weekdays: [2, 4],
+        startTime: "09:30",
+        durationSeconds: 1800,
+        onlyWeek,
+        date: null,
+        target: null,
+      };
+      const plan = { type: "planWeek", week, timezone: "UTC", changes: [change] };
+      await mutate(plan, 400);
+      await mutate(weekWrite(week, "complete"));
+      await mutate({ ...plan, changes: [change, { ...change, scheduleId: "unknown" }] }, 400);
+      assert.deepEqual((await read()).source.schedules, before.source.schedules);
+      await mutate(plan);
+      const after = await read();
+      assert.deepEqual(after.source.completions, before.source.completions);
+      assert.deepEqual(after.source.occurrenceOverrides, before.source.occurrenceOverrides);
+      assert.equal(at(after, previousMonday, action.id)[0].completed, true);
+      assert.equal(at(after, week, action.id)[0].startTime, "08:00");
+      assert.equal(at(after, next, unchanged.id)[0].startTime, "08:00");
+      assert.equal(at(after, next, action.id).length, 0);
+      assert.equal(at(after, shiftDay(next, 1), action.id).length, 1);
+      assert.equal(at(after, shiftDay(next, 1), action.id)[0].startTime, "12:00");
+      assert.equal(at(after, shiftDay(next, 3), action.id)[0].durationSeconds, 1800);
+      assert.equal(at(after, shiftDay(next, 3), action.id)[0].startTime, "09:30");
+      assert.equal(at(after, shiftDay(next, 7), action.id).length, Number(onlyWeek));
+      assert.equal(at(after, shiftDay(next, 8), action.id).length, Number(!onlyWeek));
+      await mutate({
+        type: "rescheduleOccurrence",
+        scheduleId,
+        fromDate: shiftDay(next, 3),
+        date: shiftDay(next, 4),
+        startTime: "14:00",
+        durationSeconds: 600,
+      });
+      assert.equal(at(await read(), shiftDay(next, 4), action.id)[0].startTime, "14:00");
+    },
+  );
+}
+
+test("Reflection plan: one-off keeps the Action, Goal and original occurrence identity", async (t) => {
+  const { read, at, mutate, goal } = await workspace(t);
+  const week = currentMonday,
+    day = shiftDay(week, 7),
+    target = shiftDay(day, 1);
+  const action = (
+    await mutate({
+      type: "createAction",
+      draft: newActionDraft({
+        goalId: goal.id,
+        startDate: day,
+        schedules: [
+          {
+            repeat_type: "once",
+            weekdays: [],
+            scheduled_date: day,
+            start_time: null,
+            duration_seconds: null,
+          },
+        ],
+      }),
+    })
+  ).data;
+  const scheduleId = at(await read(), day, action.id)[0].schedule.id;
+  await mutate(weekWrite(week, "complete"));
+  await mutate({
+    type: "planWeek",
+    week,
+    timezone: "UTC",
+    changes: [
+      {
+        scheduleId,
+        weekdays: [],
+        startTime: "09:30",
+        durationSeconds: 300,
+        onlyWeek: false,
+        date: day,
+        target,
+      },
+    ],
+  });
+  const data = await read();
+  assert.equal(at(data, day, action.id).length, 0);
+  const moved = at(data, target, action.id)[0];
+  assert.equal(moved.originalDate, day);
+  assert.equal(moved.action.goal_id, goal.id);
+  assert.equal(moved.startTime, "09:30");
+});
 
 function recurringConfiguration(action, schedule, changes = {}) {
   return {

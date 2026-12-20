@@ -29,6 +29,7 @@ import {
   formatTime,
   fromDateKey,
   todayKey,
+  scheduleOn,
 } from "@/domain/schedule";
 import { useLifeAreas, usePlannerMutation, usePlannerSource } from "@/hooks/useAppData";
 import { ActionForm, type ActionFormValues } from "@/components/ActionForm";
@@ -92,6 +93,8 @@ function ActionDetail() {
   const schedules = source.schedules
     .filter((item) => item.action_id === actionId && item.status === "planned")
     .map((entry) => {
+      if (entry.repeat_type === "weekly")
+        return scheduleOn(entry, !search.edit && validDate ? date : todayKey());
       const override =
         entry.repeat_type === "once"
           ? source.occurrenceOverrides?.find((item) => item.schedule_id === entry.id)
@@ -224,7 +227,9 @@ function ActionDetail() {
               goalId: action.goal_id,
               name: action.name,
               description: action.description,
-              durationSeconds: action.duration_seconds,
+              durationSeconds: schedules[0]?.versions?.length
+                ? schedules[0].duration_seconds
+                : (schedules[0]?.duration_seconds ?? action.duration_seconds),
               whyImportant: action.why_important,
               startDate: action.start_date,
               endDate: action.end_date,
@@ -545,7 +550,9 @@ function ActionDetail() {
               <Section title="Расписание">
                 <div className="content-surface divide-y divide-border/60 rounded-[24px] px-4">
                   {entries.map((entry) => {
-                    const seconds = entry.duration_seconds ?? action.duration_seconds;
+                    const seconds = entry.versions?.length
+                      ? entry.duration_seconds
+                      : (entry.duration_seconds ?? action.duration_seconds);
                     const weekly = entry.repeat_type === "weekly" && entry.weekdays.length > 0;
                     const days =
                       entry.repeat_type === "once" && entry.scheduled_date
