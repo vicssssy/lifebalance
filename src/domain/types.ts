@@ -52,6 +52,12 @@ export interface RitualItem {
 }
 
 export interface Schedule {
+  versions?: Array<
+    Pick<Schedule, "weekdays" | "start_time" | "duration_seconds"> & {
+      effective_from: string;
+      effective_until: string | null;
+    }
+  >;
   id: string;
   action_id: string;
   repeat_type: "once" | "weekly";

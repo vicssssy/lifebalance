@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { monday, shiftDay, weekFacts, upcomingSchedules } from "@/domain/reflection";
+import { scheduleOn } from "@/domain/schedule";
+import type { WeeklyReflection, PlanChange } from "@/domain/reflection";
 import { deleteArchivedGoalData } from "./delete-archived-goal";
 import type { CloudWorkspacePayload, LegacyWorkspaceSnapshot } from "./types";
 import { occurrencesForDate, type PlannerRecords } from "@/domain/occurrences";
@@ -291,7 +294,37 @@ const actionConfigurationDraftSchema = z.object({
     .max(100),
 });
 
+const weekKey = dateKey.refine((value) => validOccurrenceDate(value) && monday(value) === value);
+const weekOperation = { week: weekKey, timezone: z.string().min(1).max(100) };
 const operationSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("writeWeek"),
+    ...weekOperation,
+    mode: z.enum(["draft", "complete", "edit"]),
+    revision: z.number().int().nonnegative(),
+    answers: reflectionSchema.omit({ id: true, month: true }),
+  }),
+  z.object({
+    type: z.literal("planWeek"),
+    ...weekOperation,
+    changes: z
+      .array(
+        z.object({
+          scheduleId: id,
+          weekdays: z.array(z.number().int().min(1).max(7)).max(7),
+          startTime: z
+            .string()
+            .regex(/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/)
+            .nullable(),
+          durationSeconds: nullableNumber,
+          onlyWeek: z.boolean(),
+          date: dateKey.nullable(),
+          target: dateKey.nullable(),
+        }),
+      )
+      .min(1)
+      .max(100),
+  }),
   z.object({
     type: z.literal("createGoal"),
     lifeAreaId: id,
@@ -309,6 +342,7 @@ const operationSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("createAction"), draft: actionDraftSchema }),
   z.object({
     type: z.literal("updateActionConfiguration"),
+    timezone: z.string().max(100).optional(),
     actionId: id,
     draft: actionConfigurationDraftSchema,
   }),
@@ -362,6 +396,12 @@ const operationSchema = z.discriminatedUnion("type", [
 ]);
 
 const requestSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("week"), week: weekKey }),
+  z.object({
+    type: z.literal("history"),
+    exclude: weekKey,
+    offset: z.number().int().nonnegative(),
+  }),
   z.object({ type: z.literal("bootstrap"), seedDate: dateKey, legacy: legacySchema.optional() }),
   z.object({ type: z.literal("mutate"), operation: operationSchema }),
 ]);
@@ -371,7 +411,7 @@ type WorkspaceContext = { id: string; cookie?: string; initialized: boolean };
 class WorkspaceRequestError extends Error {
   constructor(
     message: string,
-    readonly status: 400 | 404,
+    readonly status: 400 | 404 | 409,
   ) {
     super(message);
   }
@@ -693,6 +733,11 @@ async function readWorkspace(db: D1Database, workspaceId: string): Promise<Cloud
         "SELECT schedule_id, original_date, target_date, start_time, duration_seconds FROM occurrence_overrides WHERE workspace_id = ?",
       )
       .bind(workspaceId),
+    db
+      .prepare(
+        "SELECT schedule_id,effective_from,effective_until,weekdays_json,start_time,duration_seconds FROM schedule_versions WHERE workspace_id=? ORDER BY id DESC",
+      )
+      .bind(workspaceId),
   ]);
   const rows = (index: number): Record<string, unknown>[] =>
     (results[index]?.results ?? []) as Record<string, unknown>[];
@@ -700,6 +745,18 @@ async function readWorkspace(db: D1Database, workspaceId: string): Promise<Cloud
     ...schedule,
     weekdays: parseWeekdays(String(weekdays_json ?? "[]")),
   })) as unknown as Schedule[];
+  const byId = new Map(schedules.map((s) => [s.id, s]));
+  for (const row of rows(11)) {
+    const entry = byId.get(String(row["schedule_id"]));
+    if (entry)
+      (entry.versions ??= []).push({
+        effective_from: String(row["effective_from"]),
+        effective_until: row["effective_until"] as string | null,
+        weekdays: parseWeekdays(String(row["weekdays_json"])),
+        start_time: row["start_time"] as string | null,
+        duration_seconds: row["duration_seconds"] as number | null,
+      });
+  }
   const source: PlannerRecords = {
     actions: rows(2).map((action) => ({
       ...action,
@@ -846,6 +903,134 @@ function updateStatement(
     .bind(...entries.map(([, value]) => value), recordId, workspaceId);
 }
 
+function versionStatement(
+  db: D1Database,
+  workspaceId: string,
+  id: string,
+  from: string,
+  until: string | null,
+  week: string | null,
+  days: number[],
+  time: string | null,
+  duration: number | null,
+) {
+  return db
+    .prepare(
+      `INSERT INTO schedule_versions(workspace_id,schedule_id,effective_from,effective_until,reflection_week,weekdays_json,start_time,duration_seconds)
+ VALUES (?,?,?,?,?,?,?,?)`,
+    )
+    .bind(workspaceId, id, from, until, week, JSON.stringify(days), time, duration);
+}
+
+async function applyWeekPlan(
+  db: D1Database,
+  workspaceId: string,
+  week: string,
+  today: string,
+  changes: PlanChange[],
+) {
+  const start = shiftDay(week, 7),
+    end = shiftDay(week, 13);
+  const from = start < today ? today : start;
+  if (from > end || new Set(changes.map((c) => c.scheduleId)).size !== changes.length)
+    throw new WorkspaceRequestError("Проверь период и выбранные действия.", 400);
+  const data = await readWorkspace(db, workspaceId);
+  const source = { ...data.source, goals: data.goals };
+  const upcoming = upcomingSchedules(source, from, end);
+  const statements = changes.map((change) => {
+    const { scheduleId, weekdays, startTime, durationSeconds, date, target } = change;
+    const item = upcoming.get(scheduleId);
+    if (!item) throw new WorkspaceRequestError("Действие больше не доступно на этой неделе.", 400);
+    if (item.schedule.repeat_type === "weekly") {
+      if (!weekdays.length || date || target || new Set(weekdays).size !== weekdays.length)
+        throw new WorkspaceRequestError("Проверь дни недели.", 400);
+      return versionStatement(
+        db,
+        workspaceId,
+        scheduleId,
+        from,
+        change.onlyWeek ? end : null,
+        week,
+        weekdays,
+        startTime,
+        durationSeconds,
+      );
+    }
+    if (
+      !target ||
+      !validOccurrenceDate(target) ||
+      date !== item.date ||
+      target < from ||
+      target > end ||
+      target < item.action.start_date ||
+      (item.action.end_date && target > item.action.end_date) ||
+      source.completions.some((c) => c.schedule_id === scheduleId && c.status !== "in_progress") ||
+      occurrencesForDate(source, target, "history").some(
+        (o) => o.action.id === item.action.id && o.schedule.id !== scheduleId,
+      )
+    )
+      throw new WorkspaceRequestError(
+        "Выбери свободную дату в пределах недели и срока действия.",
+        400,
+      );
+    return (
+      db
+        .prepare(
+          `INSERT INTO occurrence_overrides(workspace_id,schedule_id,original_date,target_date,start_time,duration_seconds)
+     VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,schedule_id,original_date) DO UPDATE SET
+     target_date=excluded.target_date,start_time=excluded.start_time,duration_seconds=excluded.duration_seconds`,
+        )
+        // Legacy overrides use NULL to inherit the Action duration. Zero explicitly clears it.
+        .bind(
+          workspaceId,
+          scheduleId,
+          item.originalDate,
+          target,
+          startTime,
+          durationSeconds ?? (item.action.duration_seconds ? 0 : null),
+        )
+    );
+  });
+  const destinations = changes.flatMap((c) =>
+    c.target ? [JSON.stringify([upcoming.get(c.scheduleId)?.action.id, c.target])] : [],
+  );
+  if (new Set(destinations).size !== destinations.length)
+    throw new WorkspaceRequestError("Для одного действия выбери разные даты.", 400);
+  await db.batch(statements);
+  return null;
+}
+
+function localToday(timezone: string) {
+  try {
+    return new Intl.DateTimeFormat("sv-SE", {
+      timeZone: timezone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+  } catch {
+    throw new WorkspaceRequestError("Не удалось определить часовой пояс.", 400);
+  }
+}
+
+async function readWeek(db: D1Database, workspaceId: string, week: string) {
+  const row = await db
+    .prepare(
+      `SELECT id,week_start,week_end,status,real_result,effective_actions,obstacles,system_change,next_experiment,
+ created_at,updated_at,completed_at,revision,facts_snapshot_json FROM weekly_reflections WHERE workspace_id=? AND week_start=?`,
+    )
+    .bind(workspaceId, week)
+    .first<WeeklyReflection & { facts_snapshot_json: string | null }>();
+  if (!row) return null;
+  const { facts_snapshot_json, ...entry } = row;
+  return {
+    ...entry,
+    facts: facts_snapshot_json
+      ? (JSON.parse(facts_snapshot_json) as WeeklyReflection["facts"])
+      : null,
+  };
+}
+
 async function mutate(
   db: D1Database,
   workspaceId: string,
@@ -853,6 +1038,82 @@ async function mutate(
 ): Promise<unknown> {
   const now = new Date().toISOString();
   switch (operation.type) {
+    case "writeWeek": {
+      const { week, mode, answers, revision } = operation;
+      const today = localToday(operation.timezone);
+      if (week > today) throw new WorkspaceRequestError("Эта неделя ещё не началась.", 400);
+      const values = [
+        answers.real_result,
+        answers.effective_actions,
+        answers.obstacles,
+        answers.system_change,
+        answers.next_experiment,
+      ];
+      let snapshot: string | null = null;
+      if (mode === "complete") {
+        const data = await readWorkspace(db, workspaceId);
+        snapshot = JSON.stringify(weekFacts({ ...data.source, goals: data.goals }, week, today));
+      }
+      // Only the draft -> completed transition freezes results. Later edits change text only.
+      const result =
+        revision === 0 && mode !== "edit"
+          ? await db
+              .prepare(
+                `INSERT INTO weekly_reflections
+        (id,workspace_id,week_start,week_end,status,real_result,effective_actions,obstacles,system_change,next_experiment,
+        created_at,updated_at,completed_at,facts_snapshot_json)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id,week_start) DO NOTHING`,
+              )
+              .bind(
+                crypto.randomUUID(),
+                workspaceId,
+                week,
+                shiftDay(week, 6),
+                mode === "complete" ? "completed" : "draft",
+                ...values,
+                now,
+                now,
+                snapshot ? now : null,
+                snapshot,
+              )
+              .run()
+          : await db
+              .prepare(
+                `UPDATE weekly_reflections SET real_result=?,effective_actions=?,obstacles=?,system_change=?,next_experiment=?,
+        updated_at=?,revision=revision+1,status=?,completed_at=COALESCE(completed_at,?),facts_snapshot_json=COALESCE(facts_snapshot_json,?)
+        WHERE workspace_id=? AND week_start=? AND revision=? AND status=?`,
+              )
+              .bind(
+                ...values,
+                now,
+                mode === "draft" ? "draft" : "completed",
+                snapshot ? now : null,
+                snapshot,
+                workspaceId,
+                week,
+                revision,
+                mode === "edit" ? "completed" : "draft",
+              )
+              .run();
+      if (!result.meta.changes)
+        throw new WorkspaceRequestError(
+          "Запись изменилась. Обнови страницу перед сохранением.",
+          409,
+        );
+      return { revision: revision + 1 };
+    }
+    case "planWeek": {
+      const entry = await readWeek(db, workspaceId, operation.week);
+      if (entry?.status !== "completed")
+        throw new WorkspaceRequestError("Сначала сохрани рефлексию.", 400);
+      return applyWeekPlan(
+        db,
+        workspaceId,
+        operation.week,
+        localToday(operation.timezone),
+        operation.changes,
+      );
+    }
     case "deleteArchivedGoal": {
       await assertOwned(db, "goals", "id", operation.goalId, workspaceId);
       if (!(await deleteArchivedGoalData(db, workspaceId, operation.goalId)))
@@ -1083,10 +1344,11 @@ async function mutate(
           .all<{ id: string }>(),
         db
           .prepare(
-            "SELECT id FROM schedules WHERE workspace_id = ? AND action_id = ? AND status = 'planned'",
+            `SELECT s.id, EXISTS(SELECT 1 FROM schedule_versions v WHERE v.workspace_id=s.workspace_id AND v.schedule_id=s.id) versioned
+             FROM schedules s WHERE s.workspace_id = ? AND s.action_id = ? AND s.status = 'planned'`,
           )
           .bind(workspaceId, operation.actionId)
-          .all<{ id: string }>(),
+          .all<{ id: string; versioned: number }>(),
       ]);
       const ritualIds = new Set(ritualRows.results.map((row) => row.id));
       const attachmentIds = new Set(attachmentRows.results.map((row) => row.id));
@@ -1231,6 +1493,36 @@ async function mutate(
 
       for (const schedule of draft.schedules) {
         if (schedule.id) {
+          if (schedule.repeat_type === "weekly") {
+            if (scheduleRows.results.some((row) => row.id === schedule.id && row.versioned)) {
+              const day = localToday(operation.timezone ?? "UTC");
+              const current = (await readWorkspace(db, workspaceId)).source.schedules.find(
+                (s) => s.id === schedule.id,
+              );
+              if (!current) throw new WorkspaceRequestError("Расписание не найдено.", 404);
+              const active = scheduleOn(current, day);
+              if (
+                active.start_time !== schedule.start_time ||
+                active.duration_seconds !== schedule.duration_seconds ||
+                JSON.stringify(active.weekdays) !== JSON.stringify(schedule.weekdays)
+              ) {
+                statements.push(
+                  versionStatement(
+                    db,
+                    workspaceId,
+                    schedule.id,
+                    day,
+                    null,
+                    null,
+                    schedule.weekdays,
+                    schedule.start_time,
+                    schedule.duration_seconds,
+                  ),
+                );
+              }
+              continue;
+            }
+          }
           // A moved once-only schedule still has one stable occurrence identity.
           // The edit form displays its effective date; edit the override, not that identity.
           if (schedule.repeat_type === "once") {
@@ -1391,7 +1683,10 @@ async function mutate(
           SELECT 1 FROM schedules s WHERE s.workspace_id = ? AND s.id = ? AND s.status = 'planned'
             AND ((s.repeat_type = 'once' AND s.scheduled_date = ?) OR
               (s.repeat_type = 'weekly' AND EXISTS (
-                SELECT 1 FROM json_each(s.weekdays_json) WHERE value = ((CAST(strftime('%w', ?) AS INTEGER) + 6) % 7) + 1
+                SELECT 1 FROM json_each(COALESCE((SELECT v.weekdays_json FROM schedule_versions v
+                 WHERE v.workspace_id=s.workspace_id AND v.schedule_id=s.id AND v.effective_from<=?
+                 AND (v.effective_until IS NULL OR v.effective_until>=?) ORDER BY v.id DESC LIMIT 1),s.weekdays_json))
+                 WHERE value = ((CAST(strftime('%w', ?) AS INTEGER) + 6) % 7) + 1
               )))
             AND NOT EXISTS (SELECT 1 FROM occurrence_overrides o WHERE o.workspace_id = s.workspace_id
               AND o.schedule_id = s.id AND o.original_date = ? AND o.target_date <> ?)
@@ -1415,6 +1710,8 @@ async function mutate(
           occurrence.originalDate,
           workspaceId,
           operation.scheduleId,
+          operation.date,
+          operation.date,
           operation.date,
           operation.date,
           operation.date,
@@ -1565,6 +1862,46 @@ export async function handleWorkspaceApi(request: Request, db: D1Database): Prom
       return json({ data }, 200, workspace.cookie);
     }
 
+    if (parsed.type === "week") {
+      // The cookie is a credential. Never expose it as a client storage key.
+      const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(workspace.id));
+      const drafts = await db
+        .prepare(
+          "SELECT week_start FROM weekly_reflections WHERE workspace_id=? AND status='draft' AND week_start<>? ORDER BY week_start DESC",
+        )
+        .bind(workspace.id, parsed.week)
+        .all<{ week_start: string }>();
+      return json(
+        {
+          data: {
+            scope: Array.from(new Uint8Array(digest)).join("-"),
+            entry: await readWeek(db, workspace.id, parsed.week),
+            drafts: drafts.results.map((r) => r.week_start),
+          },
+        },
+        200,
+        workspace.cookie,
+      );
+    }
+    if (parsed.type === "history") {
+      const rows = await db
+        .prepare(
+          `
+       SELECT week_start period, 'week' kind, substr(real_result,1,250) preview, week_end ending
+       FROM weekly_reflections WHERE workspace_id=? AND status='completed' AND week_start<>?
+       UNION ALL
+       SELECT month, 'month', substr(real_result,1,250), date(month,'+1 month','-1 day')
+       FROM reflections WHERE workspace_id=? ORDER BY ending DESC,kind DESC LIMIT 11 OFFSET ?
+      `,
+        )
+        .bind(workspace.id, parsed.exclude, workspace.id, parsed.offset)
+        .all();
+      return json(
+        { data: { entries: rows.results.slice(0, 10), more: rows.results.length > 10 } },
+        200,
+        workspace.cookie,
+      );
+    }
     const result = await mutate(db, workspace.id, parsed.operation);
     await db
       .prepare("UPDATE workspaces SET updated_at = ? WHERE id = ?")

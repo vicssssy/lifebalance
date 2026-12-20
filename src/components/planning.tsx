@@ -47,6 +47,7 @@ export function WeekdayPicker({
           <button
             key={day.value}
             type="button"
+            aria-pressed={active}
             onClick={() =>
               onChange(active ? value.filter((v) => v !== day.value) : [...value, day.value].sort())
             }
@@ -301,6 +302,7 @@ export function TimeField({
     <div className="flex items-center gap-2">
       <input
         type="time"
+        aria-label="Время начала"
         value={value ?? ""}
         onChange={(e) => onChange(e.target.value || null)}
         className="inset-field min-w-0 flex-1 rounded-[18px] px-4 py-3 text-[16px] focus:border-primary/40 focus:outline-none focus:ring-2 focus:ring-ring/25"

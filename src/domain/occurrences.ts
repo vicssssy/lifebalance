@@ -1,5 +1,11 @@
 import { DAY_PARTS, type DayPart } from "./constants";
-import { dayPartFor, fromDateKey, toDateKey, weeklyScheduleIncludesDate } from "./schedule";
+import {
+  dayPartFor,
+  fromDateKey,
+  toDateKey,
+  weeklyScheduleIncludesDate,
+  scheduleOn,
+} from "./schedule";
 import type {
   Action,
   Completion,
@@ -55,8 +61,9 @@ export function occurrencesForDate(
 
   const result: Occurrence[] = [];
 
-  for (const schedule of source.schedules) {
-    if (schedule.status !== "planned") continue;
+  for (const base of source.schedules) {
+    if (base.status !== "planned" && view === "active-plan") continue;
+    const schedule = scheduleOn(base, dateKey);
     const overrides = (source.occurrenceOverrides ?? []).filter(
       (item) => item.schedule_id === schedule.id,
     );
@@ -73,6 +80,13 @@ export function occurrencesForDate(
     const terminalHistory =
       view === "history" &&
       (completion?.status === "completed" || completion?.status === "skipped");
+    if (schedule.status !== "planned" && !terminalHistory) continue;
+    if (
+      action.archived_at &&
+      !terminalHistory &&
+      (view === "active-plan" || dateKey >= action.archived_at.slice(0, 10))
+    )
+      continue;
 
     // Editing a schedule changes the active plan, but must not erase a recorded
     // completion from Calendar or Reflection. Active-plan never takes this path.
@@ -95,8 +109,9 @@ export function occurrencesForDate(
     // сохраняет прошлые появления, а в день закрытия — только уже зафиксированный факт.
     const goal = action.goal_id ? goalById.get(action.goal_id) : null;
     // Отсутствующая связанная Goal не должна случайно реактивировать Action.
-    const actionActive = !action.goal_id || goal?.status === "active";
-    if (!actionActive) {
+    const goalActive = !action.goal_id || goal?.status === "active";
+    const actionActive = goalActive && !action.archived_at && schedule.status === "planned";
+    if (!goalActive) {
       const closedOn =
         goal?.closed_on ?? goal?.completed_at?.slice(0, 10) ?? goal?.archived_at?.slice(0, 10);
       if (
@@ -135,8 +150,10 @@ export function occurrencesForDate(
       originalDate,
       startTime: override ? override.start_time : schedule.start_time,
       durationSeconds:
-        (override ? override.duration_seconds : schedule.duration_seconds) ??
-        action.duration_seconds,
+        !override && base.versions?.length
+          ? schedule.duration_seconds
+          : ((override ? override.duration_seconds : schedule.duration_seconds) ??
+            action.duration_seconds),
       completed,
       skipped,
       ritualProgress,

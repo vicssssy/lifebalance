@@ -74,7 +74,12 @@ export async function updateActionConfiguration(
   actionId: string,
   draft: CloudActionConfigurationDraft,
 ): Promise<void> {
-  await mutateCloudWorkspace({ type: "updateActionConfiguration", actionId, draft });
+  await mutateCloudWorkspace({
+    type: "updateActionConfiguration",
+    actionId,
+    draft,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  });
 }
 
 export async function addRitualItem(input: {

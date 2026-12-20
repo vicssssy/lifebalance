@@ -1,0 +1,199 @@
+import { useEffect, useCallback, useRef, useState } from "react";
+import { useBlocker } from "@tanstack/react-router";
+import { useQueryClient } from "@tanstack/react-query";
+import { writeWeek, backupKey, recoverDraft } from "@/data/reflections";
+import { REFLECTION_QUESTIONS } from "@/domain/constants";
+import { weekFacts, type Answers, type JournalWeek, type WeekFact } from "@/domain/reflection";
+import { usePlannerSource } from "@/hooks/useAppData";
+import { Section } from "@/components/ui/layout";
+import { PrimaryButton } from "@/components/fields";
+import { Textarea } from "@/components/ui/input";
+import { Card } from "@/components/ui/card";
+
+export function WeekResults({ facts }: { facts: WeekFact[] }) {
+  return (
+    <Section title="Твои результаты">
+      {facts.length ? (
+        <Card className="divide-y divide-border/60 px-4">
+          {facts.map((f) => (
+            <div key={f.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
+              <span className="min-w-0 flex-1 basis-32 break-words font-medium">{f.name}</span>
+              <span className="text-sm tabular-nums">
+                Выполнено {f.completed} из {f.planned}
+                <span className="block text-muted-foreground">Пропущено {f.skipped}</span>
+              </span>
+            </div>
+          ))}
+        </Card>
+      ) : (
+        <p className="text-muted-foreground">За эти дни пока нет действий.</p>
+      )}
+      <p className="text-sm text-muted-foreground">
+        Это только факты, без оценок. Выводы делаешь ты.
+      </p>
+    </Section>
+  );
+}
+
+export function WeekEditor({
+  week,
+  today,
+  data,
+  onSaved,
+}: {
+  week: string;
+  today: string;
+  data: JournalWeek;
+  onSaved: () => void;
+}) {
+  const { source, isLoading } = usePlannerSource();
+  const client = useQueryClient();
+  const { entry } = data;
+  const editing = entry?.status === "completed";
+  const key = backupKey(data, week);
+  const [backup] = useState(() => recoverDraft(data, week));
+  const [answers, setAnswers] = useState<Answers>(
+    () =>
+      backup ??
+      (Object.fromEntries(
+        REFLECTION_QUESTIONS.map(({ field }) => [field, entry?.[field] ?? null]),
+      ) as Answers),
+  );
+  const revision = useRef(entry?.revision ?? 0);
+  const pending = useRef<Answers | null>(backup);
+  const queue = useRef(Promise.resolve());
+  const finished = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+
+  // Keep the last keystrokes across tab closes, even before the debounced request.
+  const protect = useCallback(
+    (value: Answers | null) => {
+      try {
+        if (value)
+          localStorage.setItem(key, JSON.stringify({ revision: revision.current, answers: value }));
+        else localStorage.removeItem(key);
+      } catch {
+        /* The server remains available with browser storage disabled. */
+      }
+    },
+    [key],
+  );
+
+  const save = useCallback(
+    (final: boolean) => {
+      const send = async () => {
+        if (finished.current || (!final && !pending.current)) return;
+        const value = pending.current ?? answers;
+        try {
+          const result = await writeWeek(
+            week,
+            value,
+            final ? (editing ? "edit" : "complete") : "draft",
+            revision.current,
+          );
+          revision.current = result.revision;
+          if (pending.current === value) pending.current = null;
+          protect(pending.current);
+          setError("");
+          if (final) {
+            finished.current = true;
+            await client.invalidateQueries({ queryKey: ["journal"] });
+            onSaved();
+          } else {
+            setMessage(pending.current ? "Сохраняем…" : "Черновик сохранён");
+            await client.invalidateQueries({ queryKey: ["journal", "week"] });
+          }
+        } catch (err) {
+          setError(
+            err instanceof TypeError
+              ? "Проверь подключение и попробуй сохранить ещё раз."
+              : err instanceof Error
+                ? err.message
+                : "Не удалось сохранить ответы.",
+          );
+          setMessage("");
+          setSaving(false);
+        }
+      };
+      queue.current = queue.current.then(send);
+      return queue.current;
+    },
+    [answers, client, editing, onSaved, protect, week],
+  );
+
+  useEffect(() => {
+    if (editing || saving || error || !pending.current) return;
+    const timer = setTimeout(() => void save(false), 650);
+    return () => clearTimeout(timer);
+  }, [save, editing, saving, error]);
+
+  useBlocker({
+    enableBeforeUnload: () => Boolean(pending.current && (editing || !recoverDraft(data, week))),
+    shouldBlockFn: async () => {
+      if (finished.current) return false;
+      if (saving) return true;
+      if (!pending.current) return false;
+      if (!editing) await save(false);
+      return (
+        Boolean(pending.current) &&
+        !window.confirm("Изменения ещё не сохранены. Выйти без сохранения?")
+      );
+    },
+  });
+
+  return (
+    <div className="space-y-8">
+      {!editing && (
+        <p className="leading-relaxed text-muted-foreground">
+          Посмотри на прошедшую неделю, пойми, что действительно сработало, и определи, какие
+          изменения стоит внести на следующей неделе.
+        </p>
+      )}
+      {isLoading && !editing ? (
+        <p role="status">Загружаем результаты…</p>
+      ) : (
+        <WeekResults facts={entry?.facts ?? weekFacts(source, week, today)} />
+      )}
+      <Section title="Вопросы недели">
+        <fieldset disabled={saving} className="min-w-0 space-y-6">
+          {REFLECTION_QUESTIONS.map((q) => (
+            <label key={q.field} className="block space-y-2">
+              <span className="field-label block">{q.question}</span>
+              <Textarea
+                rows={4}
+                maxLength={20000}
+                placeholder="Твой ответ"
+                value={answers[q.field] ?? ""}
+                onChange={(event) => {
+                  const next = { ...answers, [q.field]: event.target.value };
+                  pending.current = next;
+                  setError("");
+                  if (!editing) {
+                    protect(next);
+                    setMessage("Сохраняем…");
+                  }
+                  setAnswers(next);
+                }}
+              />
+              {"hint" in q && <span className="block text-sm text-muted-foreground">{q.hint}</span>}
+            </label>
+          ))}
+        </fieldset>
+        <p role="status" className="text-sm text-muted-foreground">
+          {error || message}
+        </p>
+        <PrimaryButton
+          loading={saving}
+          onClick={() => {
+            setSaving(true);
+            void save(true);
+          }}
+        >
+          {editing ? "Сохранить изменения" : "Сохранить рефлексию"}
+        </PrimaryButton>
+      </Section>
+    </div>
+  );
+}

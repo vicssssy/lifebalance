@@ -1,4 +1,20 @@
+import type { Schedule } from "./types";
 import type { DayPart } from "./constants";
+
+// Versions arrive newest first. Individual moves are resolved independently.
+export function scheduleOn(schedule: Schedule, date: string): Schedule {
+  const version = schedule.versions?.find(
+    (v) => v.effective_from <= date && (!v.effective_until || date <= v.effective_until),
+  );
+  return version
+    ? {
+        ...schedule,
+        weekdays: version.weekdays,
+        start_time: version.start_time,
+        duration_seconds: version.duration_seconds,
+      }
+    : schedule;
+}
 
 /** Локальная дата пользователя в формате YYYY-MM-DD. */
 export function toDateKey(date: Date): string {
