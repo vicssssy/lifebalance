@@ -42,6 +42,14 @@ export const Route = createFileRoute("/_authenticated/reflection")({
 });
 
 function ReflectionScreen() {
+  return (
+    <div className="reflection-scroll-region" data-scroll-restoration-id="reflection">
+      <ReflectionContent />
+    </div>
+  );
+}
+
+function ReflectionContent() {
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
   const today = todayKey(),

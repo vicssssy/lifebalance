@@ -259,6 +259,23 @@
   position: relative;
 }
 
+/* Reflection has long forms and in-flow actions. Keep its scroll viewport
+ * above the floating dock, including the raised add button and safe area. */
+.reflection-scroll-region {
+  height: calc(100dvh - max(8px, env(safe-area-inset-bottom)) - 96px);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scroll-padding-block: 12px;
+}
+
+.reflection-scroll-region .app-screen {
+  min-height: 100%;
+}
+
+.reflection-scroll-region .app-screen > main {
+  padding-bottom: 16px;
+}
+
 /* One material system for every route, including nested creation/detail screens. */
 @utility accent-control {
   background: linear-gradient(165deg, #7158f5, var(--color-primary) 62%, #5039dd);
