@@ -272,8 +272,7 @@ test("Reflection: open is read-only, partial drafts resume, stale writes and dup
   const { request, mutate } = await workspace(t);
   const week = previousMonday;
   const read = async () => (await request({ type: "week", week })).data;
-  const history = async () =>
-    (await request({ type: "history", exclude: currentMonday, offset: 0 })).data.entries;
+  const history = async () => (await request({ type: "history", offset: 0 })).data.entries;
   assert.equal((await read()).entry, null);
   assert.deepEqual(await history(), []);
   await mutate(weekWrite(week, "draft"));
@@ -293,8 +292,14 @@ test("Reflection: open is read-only, partial drafts resume, stale writes and dup
   assert.equal(saved.week_end, shiftDay(week, 6));
   assert.equal(saved.status, "completed");
   assert.ok(saved.completed_at);
-  assert.equal((await history()).length, 1);
-  assert.deepEqual((await request({ type: "history", exclude: week, offset: 0 })).data.entries, []);
+  const entries = await history();
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].period, week);
+  // Clients with the previous bundle may still send the selected week.
+  assert.deepEqual(
+    (await request({ type: "history", exclude: week, offset: 0 })).data.entries,
+    entries,
+  );
   await mutate(weekWrite(shiftDay(currentMonday, 7), "complete"), 400);
   await mutate(weekWrite(shiftDay(week, 1), "complete"), 400);
 });
@@ -308,16 +313,17 @@ test("Reflection: legacy months survive, older weeks can be filled later, paged 
   });
   for (let n = 1; n <= 11; n++)
     await mutate(weekWrite(shiftDay(currentMonday, -7 * n), "complete"));
-  const page = async (offset) =>
-    (await request({ type: "history", exclude: currentMonday, offset })).data;
+  await mutate(weekWrite(currentMonday, "complete"));
+  const page = async (offset) => (await request({ type: "history", offset })).data;
   const first = await page(0),
     second = await page(10);
   assert.equal(first.more, true);
   assert.equal(first.entries.length, 10);
-  assert.equal(first.entries[0].period, previousMonday);
+  assert.equal(first.entries[0].period, currentMonday);
   assert.equal(second.more, false);
-  assert.equal(second.entries[1].kind, "month");
-  assert.equal(second.entries[1].preview, "Старый ответ");
+  assert.equal(second.entries.length, 3);
+  assert.equal(second.entries[2].kind, "month");
+  assert.equal(second.entries[2].preview, "Старый ответ");
   assert.equal((await read()).reflections[0].real_result, "Старый ответ");
   if (db) {
     const other = await handleWorkspaceApi(

@@ -10,17 +10,14 @@ import { NavArrowRight } from "@/components/ui/icons";
 import { cn } from "@/lib/utils";
 
 export function JournalHistory({
-  week,
   open,
 }: {
-  week: string;
   open: (kind: "month" | "week", period: string) => void;
 }) {
   const history = useInfiniteQuery({
-    queryKey: ["journal", "history", week],
+    queryKey: ["journal", "history"],
     initialPageParam: 0,
-    queryFn: ({ pageParam }) =>
-      readJournal<JournalPage>({ type: "history", exclude: week, offset: pageParam }),
+    queryFn: ({ pageParam }) => readJournal<JournalPage>({ type: "history", offset: pageParam }),
     getNextPageParam: (page, _pages, offset) =>
       page.more ? offset + page.entries.length : undefined,
   });

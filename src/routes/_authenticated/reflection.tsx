@@ -279,7 +279,6 @@ function ReflectionContent() {
           </Section>
         )}
         <JournalHistory
-          week={week}
           open={(kind, period) =>
             go(
               kind === "month"

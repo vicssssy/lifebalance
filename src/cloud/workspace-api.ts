@@ -399,7 +399,6 @@ const requestSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("week"), week: weekKey }),
   z.object({
     type: z.literal("history"),
-    exclude: weekKey,
     offset: z.number().int().nonnegative(),
   }),
   z.object({ type: z.literal("bootstrap"), seedDate: dateKey, legacy: legacySchema.optional() }),
@@ -1888,13 +1887,13 @@ export async function handleWorkspaceApi(request: Request, db: D1Database): Prom
         .prepare(
           `
        SELECT week_start period, 'week' kind, substr(real_result,1,250) preview, week_end ending
-       FROM weekly_reflections WHERE workspace_id=? AND status='completed' AND week_start<>?
+       FROM weekly_reflections WHERE workspace_id=? AND status='completed'
        UNION ALL
        SELECT month, 'month', substr(real_result,1,250), date(month,'+1 month','-1 day')
        FROM reflections WHERE workspace_id=? ORDER BY ending DESC,kind DESC LIMIT 11 OFFSET ?
       `,
         )
-        .bind(workspace.id, parsed.exclude, workspace.id, parsed.offset)
+        .bind(workspace.id, workspace.id, parsed.offset)
         .all();
       return json(
         { data: { entries: rows.results.slice(0, 10), more: rows.results.length > 10 } },
