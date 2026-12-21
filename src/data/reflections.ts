@@ -1,6 +1,6 @@
 import { fetchCloudWorkspace, mutateCloudWorkspace } from "@/cloud/client";
 import type { Reflection } from "@/domain/types";
-import type { Answers, PlanChange, JournalWeek } from "@/domain/reflection";
+import type { Answers, PlanChange, JournalWeek, ReflectionType } from "@/domain/reflection";
 import { REFLECTION_QUESTIONS } from "@/domain/constants";
 
 export function backupKey(data: JournalWeek, week: string) {
@@ -23,11 +23,23 @@ export function recoverDraft(data: JournalWeek, week: string): Answers | null {
   }
 }
 
+/** A pre-upgrade offline draft has the old weekly question wording. */
+export function hasWeeklyLocalDraft(data: JournalWeek, week: string) {
+  if (data.entry || !recoverDraft(data, week)) return false;
+  try {
+    const raw = localStorage.getItem(backupKey(data, week));
+    return raw !== null && JSON.parse(raw).reflection_type !== "monthly";
+  } catch {
+    return false;
+  }
+}
+
 export function writeWeek(
   week: string,
   answers: Answers,
   mode: "draft" | "complete" | "edit",
   revision: number,
+  reflectionType: ReflectionType,
 ) {
   return mutateCloudWorkspace<{ revision: number }>({
     type: "writeWeek",
@@ -35,14 +47,16 @@ export function writeWeek(
     answers,
     mode,
     revision,
+    reflectionType,
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   });
 }
-export function planWeek(week: string, changes: PlanChange[]) {
+export function planWeek(week: string, changes: PlanChange[], effectiveFrom?: string) {
   return mutateCloudWorkspace({
     type: "planWeek",
     week,
     changes,
+    ...(effectiveFrom ? { effectiveFrom } : {}),
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   });
 }

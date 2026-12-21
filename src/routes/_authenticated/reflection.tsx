@@ -7,10 +7,17 @@ import { ArrowRight, NavArrowLeft, NavArrowRight, Plus } from "@/components/ui/i
 import { PageHeading, Section } from "@/components/ui/layout";
 import { Diary, JournalHistory } from "@/components/reflection/JournalHistory";
 import { WeekEditor, WeekResults } from "@/components/reflection/WeekEditor";
-import { recoverDraft } from "@/data/reflections";
+import { recoverDraft, hasWeeklyLocalDraft } from "@/data/reflections";
 import { WeekPlan } from "@/components/reflection/WeekPlan";
 import { readJournal } from "@/cloud/client";
-import { type JournalWeek, monday, reviewWeek, shiftDay, weekLabel } from "@/domain/reflection";
+import {
+  type JournalWeek,
+  monday,
+  reviewWeek,
+  shiftDay,
+  weekLabel,
+  periodLabel,
+} from "@/domain/reflection";
 import { fromDateKey, formatMonthTitle, todayKey, toDateKey } from "@/domain/schedule";
 import { useReflections } from "@/hooks/useAppData";
 
@@ -57,15 +64,30 @@ function ReflectionContent() {
   const week = search.week && search.week <= today ? search.week : suggested;
   const query = useQuery({
     queryKey: ["journal", "week", week],
-    queryFn: () => readJournal<JournalWeek>({ type: "week", week }),
-    refetchOnWindowFocus: false,
+    queryFn: () =>
+      readJournal<JournalWeek>({
+        type: "week",
+        week,
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      }),
+    refetchInterval: (query) => (query.state.data?.provisional ? 60_000 : false),
   });
   const monthly = useReflections();
   const go = (next: Search, replace = false) =>
     void navigate({ search: next, replace, resetScroll: true });
   const home = () => go({ week }, true);
   const show = (view: View, replace = false) => go({ week, view }, replace);
-  const { data } = query;
+  const rawData = query.data;
+  const data =
+    rawData && hasWeeklyLocalDraft(rawData, week)
+      ? {
+          ...rawData,
+          period: { reflection_type: "weekly" as const, month_start: null },
+          monthlyFacts: null,
+          provisional: false,
+          legacyMonth: null,
+        }
+      : rawData;
   if (!data)
     return (
       <AppScreen title="Рефлексия">
@@ -79,15 +101,19 @@ function ReflectionContent() {
       </AppScreen>
     );
   const { entry } = data;
+  const isMonthly = data.period.reflection_type === "monthly";
   const done = entry?.status === "completed";
   const draft = !done && (entry || recoverDraft(data, week));
-  const canPlan = done && shiftDay(week, 13) >= today;
+  const canPlan = done;
+  const customPlan = isMonthly || shiftDay(week, 13) < today;
+  const planningLabel = customPlan ? "Настроить действия" : "Настроить следующую неделю";
   const planning = (
     <Button size="lg" className="whitespace-normal" onClick={() => show("plan")}>
-      Настроить следующую неделю <ArrowRight />
+      {planningLabel} <ArrowRight />
     </Button>
   );
-  const label = weekLabel(week);
+  const label = periodLabel(week, data.period);
+  const reviewTitle = isMonthly ? "Итоги месяца" : "Рефлексия недели";
   const view = search.view;
   const header = (title: string, subtitle: string, back = home) => (
     <>
@@ -115,11 +141,25 @@ function ReflectionContent() {
       </AppScreen>
     );
   }
+  if (data.legacyMonth && view) {
+    const old = monthly.data?.find((r) => r.month === data.legacyMonth);
+    return (
+      <AppScreen title="Итоги месяца" header={header("Итоги месяца", label)}>
+        {old ? (
+          <Diary monthly entry={old} />
+        ) : monthly.isPending ? (
+          "Загружаем запись…"
+        ) : (
+          "Запись недоступна."
+        )}
+      </AppScreen>
+    );
+  }
   if ((view === "write" && !done) || (view === "edit" && done)) {
     return (
       <AppScreen
-        title="Рефлексия недели"
-        header={header("Рефлексия недели", label, done ? () => show("entry", true) : home)}
+        title={reviewTitle}
+        header={header(reviewTitle, label, done ? () => show("entry", true) : home)}
       >
         <WeekEditor
           key={week + view}
@@ -135,11 +175,17 @@ function ReflectionContent() {
     return (
       <AppScreen
         title="Рефлексия сохранена"
-        subtitle="Ты посмотрел на результаты недели и определил, что хочешь изменить дальше."
+        subtitle={
+          isMonthly
+            ? "Ты посмотрел на результаты месяца и определил, что хочешь изменить дальше."
+            : "Ты посмотрел на результаты недели и определил, что хочешь изменить дальше."
+        }
       >
         {canPlan && (
           <Card padding="lg" className="space-y-4">
-            <h2 className="text-lg font-semibold">Хочешь настроить следующую неделю?</h2>
+            <h2 className="text-lg font-semibold">
+              {customPlan ? "Хочешь настроить действия?" : "Хочешь настроить следующую неделю?"}
+            </h2>
             <p className="text-muted-foreground">
               Ты можешь скорректировать свои действия, опираясь на сделанные выводы.
             </p>
@@ -154,18 +200,27 @@ function ReflectionContent() {
   if (view === "plan" && canPlan)
     return (
       <AppScreen
-        title="Следующая неделя"
-        header={header("Следующая неделя", weekLabel(shiftDay(week, 7)))}
+        title={customPlan ? "Настройка действий" : "Следующая неделя"}
+        header={header(
+          customPlan ? "Настройка действий" : "Следующая неделя",
+          customPlan ? label : weekLabel(shiftDay(week, 7)),
+        )}
       >
         <WeekPlan key={week} entry={entry} today={today} onDone={home} />
       </AppScreen>
     );
   if (view && done)
     return (
-      <AppScreen title="Моя рефлексия" header={header("Моя рефлексия", label)}>
+      <AppScreen
+        title={isMonthly ? "Итоги месяца" : "Моя рефлексия"}
+        header={header(isMonthly ? "Итоги месяца" : "Моя рефлексия", label)}
+      >
         <div className="space-y-7">
-          <WeekResults facts={entry.facts ?? []} />
-          <Diary entry={entry} />
+          <WeekResults
+            facts={data.monthlyFacts ?? entry.facts ?? []}
+            provisional={data.provisional}
+          />
+          <Diary entry={entry} type={data.period.reflection_type} />
           <Button variant="outline" size="lg" onClick={() => show("edit")}>
             Редактировать запись
           </Button>
@@ -211,25 +266,31 @@ function ReflectionContent() {
           >
             <p className="text-sm font-semibold tracking-wide text-primary">{label}</p>
             <h2 className="mb-2 mt-4 text-[22px] font-semibold leading-tight tracking-tight">
-              {done
-                ? "Рефлексия завершена"
-                : draft
-                  ? "Продолжить рефлексию"
-                  : "Время подвести итоги"}
+              {isMonthly
+                ? "Итоги месяца"
+                : done
+                  ? "Рефлексия завершена"
+                  : draft
+                    ? "Продолжить рефлексию"
+                    : "Время подвести итоги"}
             </h2>
             <p className="mb-5 text-[15px] leading-relaxed text-muted-foreground">
-              {done
+              {done || data.legacyMonth
                 ? "Твои выводы сохранены."
                 : draft
-                  ? "Ты уже начал подводить итоги этой недели."
-                  : "Посмотри, что изменилось за неделю, что помогало тебе двигаться вперёд и что стоит попробовать дальше."}
+                  ? isMonthly
+                    ? "Ты уже начал подводить итоги этого месяца."
+                    : "Ты уже начал подводить итоги этой недели."
+                  : isMonthly
+                    ? "Посмотри, что изменилось за месяц, что помогало тебе двигаться вперёд и что стоит попробовать дальше."
+                    : "Посмотри, что изменилось за неделю, что помогало тебе двигаться вперёд и что стоит попробовать дальше."}
             </p>
             <Button
               size="lg"
               className="whitespace-normal px-3"
-              onClick={() => show(done ? "entry" : "write")}
+              onClick={() => show(done || data.legacyMonth ? "entry" : "write")}
             >
-              {done ? (
+              {done || data.legacyMonth ? (
                 <>
                   Посмотреть запись <ArrowRight />
                 </>
@@ -239,7 +300,7 @@ function ReflectionContent() {
                 </>
               ) : (
                 <>
-                  <Plus /> Начать рефлексию
+                  <Plus /> {isMonthly ? "Подвести итоги месяца" : "Начать рефлексию"}
                 </>
               )}
             </Button>
@@ -249,7 +310,7 @@ function ReflectionContent() {
                 className="mt-2 w-full whitespace-normal px-0 text-sm"
                 onClick={() => show("plan")}
               >
-                Настроить следующую неделю <ArrowRight />
+                {planningLabel} <ArrowRight />
               </Button>
             )}
           </Card>
@@ -264,16 +325,16 @@ function ReflectionContent() {
             </Button>
           )}
         </Section>
-        {data.drafts.length > 0 && (
+        {data.draftPeriods.length > 0 && (
           <Section title="Черновики">
-            {data.drafts.map((period) => (
+            {data.draftPeriods.map((draftPeriod) => (
               <Button
-                key={period}
+                key={draftPeriod.week_start}
                 variant="outline"
                 className="w-full justify-between whitespace-normal"
-                onClick={() => go({ week: period, view: "write" })}
+                onClick={() => go({ week: draftPeriod.week_start, view: "write" })}
               >
-                {weekLabel(period)} <NavArrowRight />
+                {periodLabel(draftPeriod.week_start, draftPeriod)} <NavArrowRight />
               </Button>
             ))}
           </Section>

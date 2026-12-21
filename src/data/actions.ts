@@ -67,7 +67,12 @@ export async function updateAction(
     start_date: string;
   }>,
 ): Promise<void> {
-  await mutateCloudWorkspace({ type: "updateAction", actionId, patch });
+  await mutateCloudWorkspace({
+    type: "updateAction",
+    actionId,
+    patch,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  });
 }
 
 export async function updateActionConfiguration(

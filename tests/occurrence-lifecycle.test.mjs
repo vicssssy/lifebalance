@@ -12,6 +12,15 @@ import ts from "typescript";
 const root = path.resolve(import.meta.dirname, "..");
 const require = createRequire(import.meta.url);
 const cache = new Map();
+let simulatedNow;
+class TestDate extends Date {
+  constructor(...args) {
+    super(...(args.length ? args : simulatedNow ? [simulatedNow] : []));
+  }
+  static now() {
+    return simulatedNow ? new Date(simulatedNow).getTime() : Date.now();
+  }
+}
 function load(file) {
   if (cache.has(file)) return cache.get(file);
   const exports = {};
@@ -30,6 +39,7 @@ function load(file) {
       TextEncoder,
       console,
       Error,
+      Date: TestDate,
       require: (id) =>
         id.startsWith("@/") || id.startsWith(".")
           ? load(
@@ -218,9 +228,17 @@ function newActionDraft({
   };
 }
 
-const { monday, shiftDay, reviewWeek, weekLabel, weekFacts } = load(
-  path.join(root, "src/domain/reflection.ts"),
-);
+const {
+  monday,
+  shiftDay,
+  reviewWeek,
+  weekLabel,
+  weekFacts,
+  reflectionPeriod,
+  monthEnd,
+  reflectionQuestions,
+  monthlyFacts,
+} = load(path.join(root, "src/domain/reflection.ts"));
 const answers = {
   real_result: "Получилось",
   effective_actions: "Отдых",
@@ -267,6 +285,248 @@ test("Reflection calendar: Sunday, missed weeks, local Monday and cross-year per
   assert.equal(weekLabel("2026-12-28"), "28 декабря 2026 – 3 января 2027");
   assert.equal(shiftDay("2026-03-23", 7), "2026-03-30");
 });
+
+test(
+  "Monthly cycle reuses an existing archival month and preserves pre-upgrade local weekly drafts",
+  { skip: !!process.env.LIFEBALANCE_TEST_URL },
+  async (t) => {
+    simulatedNow = "2026-12-28T12:00:00Z";
+    t.after(() => {
+      simulatedNow = undefined;
+    });
+    const { request, mutate } = await workspace(t);
+    await mutate({
+      type: "saveReflection",
+      month: "2026-12-01",
+      answers: { real_result: "Архив месяца" },
+    });
+    const week = "2026-12-21";
+    const get = async () => (await request({ type: "week", week })).data;
+    assert.equal((await get()).legacyMonth, "2026-12-01");
+    await mutate(weekWrite(week, "complete"), 409);
+    assert.equal((await request({ type: "history", offset: 0 })).data.entries.length, 1);
+    await mutate({ ...weekWrite(week, "draft"), reflectionType: "weekly" });
+    assert.equal((await get()).entry.reflection_type, "weekly");
+    await mutate(weekWrite(week, "complete", 1));
+    assert.equal((await get()).entry.reflection_type, "weekly");
+    assert.equal((await get()).legacyMonth, null);
+  },
+);
+
+test("Monthly reflection replaces exactly the last Sunday for every month length and year boundary", () => {
+  for (const month of ["2026-02-01", "2028-02-01", "2026-04-01", "2026-12-01", "2027-01-01"]) {
+    let count = 0;
+    for (let week = monday(month); shiftDay(week, 6) <= monthEnd(month); week = shiftDay(week, 7)) {
+      const sunday = shiftDay(week, 6);
+      if (sunday < month) continue;
+      const period = reflectionPeriod(week);
+      const expected = shiftDay(sunday, 7) > monthEnd(month);
+      assert.equal(period.reflection_type, expected ? "monthly" : "weekly");
+      assert.equal(period.month_start, expected ? month : null);
+      if (expected) count++;
+    }
+    assert.equal(count, 1, month);
+  }
+  assert.equal(reviewWeek("2026-12-27"), reviewWeek("2026-12-28"));
+  assert.equal(reflectionPeriod(reviewWeek("2026-12-28")).month_start, "2026-12-01");
+  assert.equal(reflectionPeriod(reviewWeek("2027-01-01")).month_start, "2026-12-01");
+  assert.equal(reflectionPeriod("2026-12-28").month_start, null);
+  assert.equal(reflectionQuestions("monthly")[0].question, "Что изменилось за месяц?");
+  assert.match(reflectionQuestions("monthly")[4].hint, /в следующем месяце/);
+});
+
+test("Migration preserves completed and draft weekly records on a last-Sunday cycle", () => {
+  const sql = new DatabaseSync(":memory:");
+  try {
+    for (const file of fs.readdirSync(path.join(root, "migrations")).sort()) {
+      if (file === "0010_monthly_review.sql") {
+        sql.exec(`INSERT INTO workspaces(id,seeded_for,created_at,updated_at) VALUES ('old','2026-09-01','2026-09-01','2026-09-01');
+          INSERT INTO weekly_reflections(id,workspace_id,week_start,week_end,status,real_result,created_at,updated_at,completed_at,facts_snapshot_json)
+          VALUES ('saved','old','2026-11-23','2026-11-29','completed','Старый текст','2026-11-29','2026-11-29','2026-11-29','[]'),
+          ('draft','old','2026-12-21','2026-12-27','draft','Черновик','2026-12-21','2026-12-21',NULL,NULL);`);
+      }
+      sql.exec(fs.readFileSync(path.join(root, "migrations", file), "utf8"));
+    }
+    const rows = sql
+      .prepare(
+        "SELECT id,reflection_type,month_start,real_result FROM weekly_reflections ORDER BY week_start",
+      )
+      .all();
+    assert.deepEqual(clone(rows), [
+      { id: "saved", reflection_type: "weekly", month_start: null, real_result: "Старый текст" },
+      { id: "draft", reflection_type: "weekly", month_start: null, real_result: "Черновик" },
+    ]);
+    assert.deepEqual(sql.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    sql.close();
+  }
+});
+
+test(
+  "Monthly review updates live facts, finalizes without text changes, and shares history and date-based planning",
+  { skip: !!process.env.LIFEBALANCE_TEST_URL },
+  async (t) => {
+    simulatedNow = "2026-12-27T12:00:00Z";
+    t.after(() => {
+      simulatedNow = undefined;
+    });
+    const { request, mutate, read, goal } = await workspace(t);
+    const week = "2026-12-21";
+    const action = (
+      await mutate({
+        type: "createAction",
+        draft: newActionDraft({
+          type: "regular_action",
+          goalId: goal.id,
+          startDate: "2026-12-01",
+          schedules: [
+            {
+              repeat_type: "weekly",
+              scheduled_date: null,
+              weekdays: [1, 2, 3, 4, 5, 6, 7],
+              start_time: "08:00",
+              duration_seconds: 600,
+            },
+          ],
+        }),
+      })
+    ).data;
+    const schedule = (await read()).source.schedules.find((s) => s.action_id === action.id);
+    const journal = async () =>
+      (await request({ type: "week", week, timezone: "Asia/Jerusalem" })).data;
+    const fact = (data) => data.monthlyFacts?.find((f) => f.id === action.id);
+    const initial = await journal();
+    assert.equal(initial.period.reflection_type, "monthly");
+    assert.equal(initial.period.month_start, "2026-12-01");
+    assert.equal(initial.provisional, true);
+    assert.equal(fact(initial).planned, 27);
+    await mutate({ ...weekWrite(week, "draft"), timezone: "Asia/Jerusalem" });
+    const draft = (await journal()).entry;
+    simulatedNow = "2026-12-28T12:00:00Z";
+    await mutate({ ...weekWrite(week, "complete", 1), timezone: "Asia/Jerusalem" });
+    const saved = await journal();
+    assert.equal(saved.entry.id, draft.id);
+    assert.equal(saved.entry.reflection_type, "monthly");
+    assert.equal(saved.entry.facts_finalized_at, null);
+    assert.equal(fact(saved).planned, 28);
+    await mutate(weekWrite(week, "complete"), 409);
+    const history = (await request({ type: "history", offset: 0 })).data.entries;
+    assert.equal(history.length, 1);
+    assert.equal(history[0].kind, "monthly");
+    assert.equal(history[0].month_start, "2026-12-01");
+    // Apply a regular change from today, and keep the historical weekdays.
+    await mutate({
+      type: "planWeek",
+      week,
+      timezone: "Asia/Jerusalem",
+      effectiveFrom: "2026-12-28",
+      changes: [
+        {
+          scheduleId: schedule.id,
+          weekdays: [1, 3, 5],
+          startTime: "09:00",
+          durationSeconds: 900,
+          onlyWeek: false,
+          date: null,
+          target: null,
+        },
+      ],
+    });
+    assert.equal(fact(await journal()).planned, 28);
+    // A normal ActionForm edit must also preserve earlier dates in the month.
+    simulatedNow = "2026-12-30T12:00:00Z";
+    await mutate({
+      type: "updateActionConfiguration",
+      actionId: action.id,
+      timezone: "Asia/Jerusalem",
+      draft: recurringConfiguration(action, { ...schedule, weekdays: [3, 4], start_time: "10:00" }),
+    });
+    await mutate({
+      type: "setCompletion",
+      actionId: action.id,
+      scheduleId: schedule.id,
+      date: "2026-12-30",
+      status: "completed",
+    });
+    const live = await journal();
+    assert.equal(fact(live).planned, 29);
+    assert.equal(fact(live).completed, 1);
+    assert.equal(live.entry.real_result, answers.real_result);
+    // Local January starts before UTC January. Snapshot freezes on first access.
+    simulatedNow = "2026-12-31T22:01:00Z";
+    const final = await journal();
+    assert.equal(final.provisional, false);
+    assert.equal(final.monthlyFacts, null);
+    assert.ok(final.entry.facts_finalized_at);
+    const full = final.entry.facts.find((f) => f.id === action.id);
+    assert.equal(full.planned, 30);
+    assert.equal(full.completed, 1);
+    const snapshot = final.entry.facts;
+    assert.equal(final.entry.revision, 2);
+    await mutate(weekWrite(week, "edit", 2, { ...answers, real_result: "Новый текст" }));
+    await mutate({
+      type: "setGoalStatus",
+      goalId: goal.id,
+      status: "completed",
+      closedOn: "2027-01-01",
+    });
+    const reread = await journal();
+    assert.equal(reread.entry.id, draft.id);
+    assert.equal(reread.entry.real_result, "Новый текст");
+    assert.deepEqual(reread.entry.facts, snapshot);
+    assert.equal((await request({ type: "history", offset: 0 })).data.entries.length, 1);
+  },
+);
+
+test(
+  "Monthly facts preserve earlier dates after ordinary unversioned edit and goal close",
+  { skip: !!process.env.LIFEBALANCE_TEST_URL },
+  async (t) => {
+    simulatedNow = "2026-12-10T12:00:00Z";
+    t.after(() => {
+      simulatedNow = undefined;
+    });
+    const { request, mutate, read, goal } = await workspace(t);
+    const action = (
+      await mutate({
+        type: "createAction",
+        draft: newActionDraft({
+          type: "regular_action",
+          goalId: goal.id,
+          startDate: "2026-12-01",
+          schedules: [
+            {
+              repeat_type: "weekly",
+              scheduled_date: null,
+              weekdays: [1, 2, 3, 4, 5, 6, 7],
+              start_time: "08:00",
+              duration_seconds: 600,
+            },
+          ],
+        }),
+      })
+    ).data;
+    const schedule = (await read()).source.schedules.find((s) => s.action_id === action.id);
+    await mutate({
+      type: "updateActionConfiguration",
+      actionId: action.id,
+      timezone: "UTC",
+      draft: recurringConfiguration(action, { ...schedule, weekdays: [4] }),
+    });
+    simulatedNow = "2026-12-18T12:00:00Z";
+    await mutate({
+      type: "setGoalStatus",
+      goalId: goal.id,
+      status: "completed",
+      closedOn: "2026-12-18",
+    });
+    simulatedNow = "2026-12-28T12:00:00Z";
+    const data = (await request({ type: "week", week: "2026-12-21", timezone: "UTC" })).data;
+    assert.equal(data.monthlyFacts.find((f) => f.id === action.id).planned, 11);
+    await mutate(weekWrite("2026-12-21", "complete"));
+    assert.equal((await request({ type: "history", offset: 0 })).data.entries[0].kind, "monthly");
+  },
+);
 
 test("Reflection: open is read-only, partial drafts resume, stale writes and duplicate completion are rejected", async (t) => {
   const { request, mutate } = await workspace(t);

@@ -1,7 +1,14 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { readJournal } from "@/cloud/client";
-import { type JournalPage, weekLabel, shiftDay, type Answers } from "@/domain/reflection";
-import { REFLECTION_QUESTIONS } from "@/domain/constants";
+import {
+  type JournalPage,
+  weekLabel,
+  shiftDay,
+  type Answers,
+  monthReviewTitle,
+  reflectionQuestions,
+  type ReflectionType,
+} from "@/domain/reflection";
 import { fromDateKey, addMonths, addDays, formatMonthTitle } from "@/domain/schedule";
 import { Button } from "@/components/ui/button";
 import { Card, cardVariants } from "@/components/ui/card";
@@ -12,7 +19,7 @@ import { cn } from "@/lib/utils";
 export function JournalHistory({
   open,
 }: {
-  open: (kind: "month" | "week", period: string) => void;
+  open: (kind: JournalPage["entries"][number]["kind"], period: string) => void;
 }) {
   const history = useInfiniteQuery({
     queryKey: ["journal", "history"],
@@ -24,11 +31,12 @@ export function JournalHistory({
   const entries = history.data?.pages.flatMap((p) => p.entries) ?? [];
   return (
     <Section title="История рефлексий">
-      {entries.map(({ kind, period, preview }) => {
-        const monthly = kind === "month";
-        const end = monthly
-          ? addDays(addMonths(fromDateKey(period), 1), -1)
-          : fromDateKey(shiftDay(period, 6));
+      {entries.map(({ kind, period, preview, month_start }) => {
+        const monthly = kind !== "week";
+        const end =
+          kind === "month"
+            ? addDays(addMonths(fromDateKey(period), 1), -1)
+            : fromDateKey(shiftDay(period, 6));
         return (
           <button
             type="button"
@@ -45,10 +53,12 @@ export function JournalHistory({
             </span>
             <span className="min-w-0 flex-1">
               <span className="block font-semibold">
-                {monthly ? formatMonthTitle(fromDateKey(period)) : weekLabel(period)}
+                {monthly && month_start ? monthReviewTitle(month_start) : weekLabel(period)}
               </span>
               <span className="text-xs font-medium text-primary">
-                {monthly ? "Итоги месяца" : "Итоги недели"}
+                {monthly && month_start
+                  ? formatMonthTitle(fromDateKey(month_start))
+                  : "Итоги недели"}
               </span>
               <span className="mt-1 line-clamp-2 break-words text-sm leading-relaxed text-muted-foreground">
                 {preview?.trim() ||
@@ -97,10 +107,18 @@ const monthQuestions: Record<keyof Answers, string> = {
   system_change: "Что тебе нужно изменить в своей системе?",
   next_experiment: "Какое одно изменение ты проверишь в следующем месяце?",
 };
-export function Diary({ entry, monthly = false }: { entry: Answers; monthly?: boolean }) {
+export function Diary({
+  entry,
+  monthly = false,
+  type = "weekly",
+}: {
+  entry: Answers;
+  monthly?: boolean;
+  type?: ReflectionType;
+}) {
   return (
     <article className="space-y-6">
-      {REFLECTION_QUESTIONS.map(({ field, question }) => (
+      {reflectionQuestions(type).map(({ field, question }) => (
         <section key={field}>
           <h2 className="mb-2 text-sm font-semibold text-muted-foreground">
             {monthly ? monthQuestions[field] : question}

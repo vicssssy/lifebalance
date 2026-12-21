@@ -16,7 +16,12 @@ export async function updateSchedule(
     duration_seconds: number | null;
   }>,
 ): Promise<void> {
-  await mutateCloudWorkspace({ type: "updateSchedule", scheduleId, patch });
+  await mutateCloudWorkspace({
+    type: "updateSchedule",
+    scheduleId,
+    patch,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  });
 }
 
 export async function rescheduleAction(input: {
