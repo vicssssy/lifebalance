@@ -3,11 +3,12 @@ import { useQuery } from "@tanstack/react-query";
 import { AppScreen } from "@/components/AppScreen";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { ArrowRight, NavArrowLeft, NavArrowRight, Plus } from "@/components/ui/icons";
+import { ArrowRight, NavArrowLeft, NavArrowRight, Plus, GearSix } from "@/components/ui/icons";
 import { PageHeading, Section } from "@/components/ui/layout";
 import { Diary, JournalHistory } from "@/components/reflection/JournalHistory";
 import { WeekEditor, WeekResults } from "@/components/reflection/WeekEditor";
-import { recoverDraft, hasWeeklyLocalDraft } from "@/data/reflections";
+import { recoverDraft, hasWeeklyLocalDraft, fetchReflectionSettings } from "@/data/reflections";
+import { ReflectionSettingsPage } from "@/components/reflection/ReflectionSettings";
 import { WeekPlan } from "@/components/reflection/WeekPlan";
 import { readJournal } from "@/cloud/client";
 import {
@@ -17,11 +18,13 @@ import {
   shiftDay,
   weekLabel,
   periodLabel,
+  currentReflectionWeek,
+  reflectionLocalParts,
 } from "@/domain/reflection";
 import { fromDateKey, formatMonthTitle, todayKey, toDateKey } from "@/domain/schedule";
 import { useReflections } from "@/hooks/useAppData";
 
-type View = "write" | "entry" | "edit" | "saved" | "plan" | "month";
+type View = "write" | "entry" | "edit" | "saved" | "plan" | "month" | "settings";
 type Search = { week?: string; view?: View; month?: string };
 function validDate(value: unknown): value is string {
   return (
@@ -35,7 +38,7 @@ export const Route = createFileRoute("/_authenticated/reflection")({
     const result: Search = {};
     if (validDate(week) && monday(week) === week) result.week = week;
     if (validDate(month)) result.month = month;
-    if (["write", "entry", "edit", "saved", "plan", "month"].includes(String(view)))
+    if (["write", "entry", "edit", "saved", "plan", "month", "settings"].includes(String(view)))
       result.view = view as View;
     return result;
   },
@@ -59,11 +62,20 @@ function ReflectionScreen() {
 function ReflectionContent() {
   const search = Route.useSearch();
   const navigate = Route.useNavigate();
-  const today = todayKey(),
-    suggested = reviewWeek(today);
+  const preferences = useQuery({
+    queryKey: ["journal", "settings"],
+    queryFn: fetchReflectionSettings,
+  });
+  const today = preferences.data
+      ? reflectionLocalParts(preferences.data.settings.timezone).date
+      : todayKey(),
+    suggested = preferences.data
+      ? currentReflectionWeek(preferences.data, today)
+      : reviewWeek(today);
   const week = search.week && search.week <= today ? search.week : suggested;
   const query = useQuery({
     queryKey: ["journal", "week", week],
+    enabled: Boolean(preferences.data) && search.view !== "settings",
     queryFn: () =>
       readJournal<JournalWeek>({
         type: "week",
@@ -78,6 +90,8 @@ function ReflectionContent() {
   const home = () => go({ week }, true);
   const show = (view: View, replace = false) => go({ week, view }, replace);
   const rawData = query.data;
+  if (search.view === "settings" && preferences.data)
+    return <ReflectionSettingsPage context={preferences.data} onBack={() => go({}, true)} />;
   const data =
     rawData && hasWeeklyLocalDraft(rawData, week)
       ? {
@@ -91,8 +105,11 @@ function ReflectionContent() {
   if (!data)
     return (
       <AppScreen title="Рефлексия">
-        {query.isError ? (
-          <Button variant="outline" onClick={() => void query.refetch()}>
+        {query.isError || preferences.isError ? (
+          <Button
+            variant="outline"
+            onClick={() => void (preferences.isError ? preferences.refetch() : query.refetch())}
+          >
             Загрузить записи ещё раз
           </Button>
         ) : (
@@ -232,6 +249,16 @@ function ReflectionContent() {
     <AppScreen
       title="Рефлексия"
       subtitle="Замечай свои результаты, делай выводы и двигайся дальше."
+      right={
+        <Button
+          size="icon"
+          variant="outline"
+          aria-label="Настройки рефлексии"
+          onClick={() => show("settings")}
+        >
+          <GearSix className="size-5" />
+        </Button>
+      }
     >
       <div className="animate-rise space-y-8">
         <Section

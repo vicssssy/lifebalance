@@ -35,9 +35,11 @@ const weekdayStateClassName = (active: boolean) =>
 export function WeekdayPicker({
   value,
   onChange,
+  single = false,
 }: {
   value: number[];
   onChange: (value: number[]) => void;
+  single?: boolean;
 }) {
   return (
     <div className={weekdayPickerClassName}>
@@ -49,7 +51,13 @@ export function WeekdayPicker({
             type="button"
             aria-pressed={active}
             onClick={() =>
-              onChange(active ? value.filter((v) => v !== day.value) : [...value, day.value].sort())
+              onChange(
+                single
+                  ? [day.value]
+                  : active
+                    ? value.filter((v) => v !== day.value)
+                    : [...value, day.value].sort(),
+              )
             }
             className={`${weekdayBaseClassName} transition-[background-color,border-color,color,transform,box-shadow] duration-200 active:scale-95 ${weekdayStateClassName(active)}`}
           >

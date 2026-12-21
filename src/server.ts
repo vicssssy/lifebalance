@@ -73,7 +73,13 @@ export default {
           RuntimeEnv | undefined;
         if (!runtimeEnv?.DB)
           return Response.json({ error: "Cloudflare D1 binding недоступен." }, { status: 503 });
-        return await handlePushSubscriptionApi(request, runtimeEnv.DB, runtimeEnv.VAPID_PUBLIC_KEY);
+        return await handlePushSubscriptionApi(
+          request,
+          runtimeEnv.DB,
+          runtimeEnv.VAPID_PRIVATE_KEY && runtimeEnv.VAPID_SUBJECT
+            ? runtimeEnv.VAPID_PUBLIC_KEY
+            : undefined,
+        );
       }
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);

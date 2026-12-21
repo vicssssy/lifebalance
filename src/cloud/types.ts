@@ -88,6 +88,15 @@ export interface CloudActionConfigurationDraft {
 
 export type CloudWorkspaceOperation =
   | {
+      type: "saveReflectionSettings";
+      weekday: number;
+      local_time: string;
+      timezone: string;
+      reminders_enabled: boolean;
+      revision: number;
+      endpoint?: string;
+    }
+  | {
       type: "writeWeek";
       week: string;
       timezone: string;

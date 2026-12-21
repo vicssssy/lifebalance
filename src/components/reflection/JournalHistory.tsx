@@ -3,13 +3,12 @@ import { readJournal } from "@/cloud/client";
 import {
   type JournalPage,
   weekLabel,
-  shiftDay,
   type Answers,
   monthReviewTitle,
   reflectionQuestions,
   type ReflectionType,
 } from "@/domain/reflection";
-import { fromDateKey, addMonths, addDays, formatMonthTitle } from "@/domain/schedule";
+import { fromDateKey, formatMonthTitle } from "@/domain/schedule";
 import { Button } from "@/components/ui/button";
 import { Card, cardVariants } from "@/components/ui/card";
 import { Section } from "@/components/ui/layout";
@@ -31,12 +30,9 @@ export function JournalHistory({
   const entries = history.data?.pages.flatMap((p) => p.entries) ?? [];
   return (
     <Section title="История рефлексий">
-      {entries.map(({ kind, period, preview, month_start }) => {
+      {entries.map(({ kind, period, preview, month_start, ending }) => {
         const monthly = kind !== "week";
-        const end =
-          kind === "month"
-            ? addDays(addMonths(fromDateKey(period), 1), -1)
-            : fromDateKey(shiftDay(period, 6));
+        const end = fromDateKey(ending);
         return (
           <button
             type="button"

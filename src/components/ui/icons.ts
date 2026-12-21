@@ -25,6 +25,7 @@ export {
   DotsThree as MoreHoriz,
   DotsThreeVertical as MoreVert,
   Hourglass,
+  GearSix,
   House as HomeSimple,
   ListChecks as TaskList,
   MagnifyingGlass as Search,

@@ -25,6 +25,22 @@ export function upcomingSchedules(source: OccurrenceSource, from: string, end: s
 export type Answers = Omit<Reflection, "month" | "id">;
 export type ReflectionType = "weekly" | "monthly";
 export type ReflectionPeriod = { reflection_type: ReflectionType; month_start: string | null };
+export type ReflectionSettings = {
+  weekday: number;
+  local_time: string;
+  timezone: string;
+  reminders_enabled: boolean;
+  effective_week: string;
+  revision: number;
+};
+export type ReflectionCycle = ReflectionPeriod & { week_start: string; planned_date: string };
+export type ReflectionScheduleContext = {
+  settings: ReflectionSettings;
+  history: Array<{ effective_week: string; weekday: number }>;
+  entries: Array<ReflectionCycle & { status: "draft" | "completed" }>;
+  legacyMonths: string[];
+  deviceEnabled?: boolean;
+};
 export type JournalWeek = {
   scope: string;
   entry: WeeklyReflection | null;
@@ -55,6 +71,7 @@ export type WeeklyReflection = Answers &
     facts: WeekFact[] | null;
     reflection_timezone: string | null;
     facts_finalized_at: string | null;
+    planned_date: string | null;
   };
 export type JournalPage = {
   entries: Array<{
@@ -62,6 +79,7 @@ export type JournalPage = {
     kind: "month" | "week" | "monthly";
     month_start: string | null;
     preview: string | null;
+    ending: string;
   }>;
   more: boolean;
 };
@@ -75,14 +93,164 @@ export type PlanChange = {
   target: string | null;
 };
 
-/** New records use the date of the recurring Sunday, even when filled later. */
-export function reflectionPeriod(week: string): ReflectionPeriod {
-  const sunday = shiftDay(week, 6);
-  const monthly = sunday.slice(0, 7) !== shiftDay(sunday, 7).slice(0, 7);
+/** The scheduled local date determines the period, even when filled later. */
+export function reflectionPeriod(week: string, weekday = 7): ReflectionPeriod {
+  const date = shiftDay(week, weekday - 1);
+  const monthly = date.slice(0, 7) !== shiftDay(date, 7).slice(0, 7);
   return {
     reflection_type: monthly ? "monthly" : "weekly",
-    month_start: monthly ? monthStartKey(fromDateKey(sunday)) : null,
+    month_start: monthly ? monthStartKey(fromDateKey(date)) : null,
   };
+}
+
+export function reflectionLocalParts(timezone: string, now = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: timezone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((p) => p.type === type)?.value ?? "";
+  return {
+    date: `${part("year")}-${part("month")}-${part("day")}`,
+    time: `${part("hour")}:${part("minute")}`,
+  };
+}
+
+export function defaultReflectionSettings(timezone: string): ReflectionSettings {
+  return {
+    weekday: 7,
+    local_time: "18:00",
+    timezone,
+    reminders_enabled: false,
+    effective_week: "0001-01-01",
+    revision: 0,
+  };
+}
+
+export function cycleForWeek(context: ReflectionScheduleContext, week: string): ReflectionCycle {
+  const saved = context.entries.find((entry) => entry.week_start === week);
+  if (saved)
+    return {
+      week_start: week,
+      planned_date: saved.planned_date,
+      reflection_type: saved.reflection_type,
+      month_start: saved.month_start,
+    };
+  const weekday = context.history.find((row) => row.effective_week <= week)?.weekday ?? 7;
+  const period = reflectionPeriod(week, weekday);
+  // A weekday change may put two scheduled dates in the last seven days of one
+  // month. The first persisted monthly review keeps that month.
+  const previousWeek = shiftDay(week, -7);
+  const previousWeekday =
+    context.history.find((row) => row.effective_week <= previousWeek)?.weekday ?? 7;
+  const previousEntry = context.entries.find((row) => row.week_start === previousWeek);
+  const previousPeriod = previousEntry ?? reflectionPeriod(previousWeek, previousWeekday);
+  const taken =
+    period.month_start &&
+    (context.entries.some((row) => row.month_start === period.month_start) ||
+      previousPeriod.month_start === period.month_start);
+  return {
+    week_start: week,
+    planned_date: shiftDay(week, weekday - 1),
+    ...(taken ? { reflection_type: "weekly" as const, month_start: null } : period),
+  };
+}
+
+export function cycleCompleted(context: ReflectionScheduleContext, cycle: ReflectionCycle) {
+  return (
+    context.entries.some(
+      (row) => row.week_start === cycle.week_start && row.status === "completed",
+    ) || Boolean(cycle.month_start && context.legacyMonths.includes(cycle.month_start))
+  );
+}
+
+export function currentReflectionWeek(context: ReflectionScheduleContext, today: string) {
+  const current = monday(today);
+  return cycleForWeek(context, current).planned_date <= today ? current : shiftDay(current, -7);
+}
+
+export function nextReflection(
+  context: ReflectionScheduleContext,
+  now = new Date(),
+): ReflectionCycle {
+  const { settings } = context;
+  const local = reflectionLocalParts(settings.timezone, now);
+  let week = monday(local.date);
+  if (week < settings.effective_week) week = settings.effective_week;
+  for (; ; week = shiftDay(week, 7)) {
+    const cycle = cycleForWeek(context, week);
+    // Future reminders use the new settings only. Existing drafts still have
+    // their original type and identity, with the chosen new notification date.
+    const date = shiftDay(week, settings.weekday - 1);
+    if (
+      (date > local.date || (date === local.date && settings.local_time >= local.time)) &&
+      !cycleCompleted(context, cycle)
+    )
+      return { ...cycle, planned_date: date };
+  }
+}
+
+export function applyReflectionSettings(
+  context: ReflectionScheduleContext,
+  settings: ReflectionSettings,
+  now = new Date(),
+): ReflectionScheduleContext {
+  const local = reflectionLocalParts(settings.timezone, now);
+  const week = monday(local.date);
+  const old = cycleForWeek(context, week);
+  const nextDate = shiftDay(week, settings.weekday - 1);
+  const dayChanged = settings.weekday !== context.settings.weekday;
+  // Once a scheduled day is over, its classification stays fixed; the new
+  // cadence begins on the following Monday. A saved entry always wins.
+  const effective =
+    dayChanged &&
+    (old.planned_date < local.date ||
+      (old.planned_date === local.date && context.settings.local_time < local.time) ||
+      nextDate < local.date ||
+      context.entries.some((row) => row.week_start === week))
+      ? shiftDay(week, 7)
+      : week;
+  const effectiveWeek =
+    nextDate < local.date || (nextDate === local.date && settings.local_time < local.time)
+      ? shiftDay(week, 7)
+      : effective;
+  const history = dayChanged
+    ? [
+        { effective_week: effective, weekday: settings.weekday },
+        ...context.history.filter((row) => row.effective_week < effective),
+      ]
+    : context.history;
+  const cadenceWeek = history[0]?.effective_week ?? week;
+  return {
+    ...context,
+    settings: {
+      ...settings,
+      effective_week: cadenceWeek > effectiveWeek ? cadenceWeek : effectiveWeek,
+    },
+    history,
+  };
+}
+
+/** DST gaps are caught on the first valid minute after the requested time.
+ * A short catch-up window permits retries; the database deduplicates repeated
+ * wall-clock times on a fall-back transition. */
+export function reflectionReminderDue(settings: ReflectionSettings, now: Date) {
+  if (!settings.reminders_enabled) return false;
+  const local = reflectionLocalParts(settings.timezone, now);
+  const week = monday(local.date);
+  if (
+    week < settings.effective_week ||
+    shiftDay(week, settings.weekday - 1) !== local.date ||
+    local.time < settings.local_time
+  )
+    return false;
+  const earlier = reflectionLocalParts(settings.timezone, new Date(now.getTime() - 15 * 60_000));
+  return earlier.date !== local.date || earlier.time < settings.local_time;
 }
 
 export function monthEnd(month: string) {
