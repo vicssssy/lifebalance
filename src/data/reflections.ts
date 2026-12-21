@@ -1,6 +1,14 @@
-import { fetchCloudWorkspace, mutateCloudWorkspace } from "@/cloud/client";
+import { fetchCloudWorkspace, mutateCloudWorkspace, readJournal } from "@/cloud/client";
 import type { Reflection } from "@/domain/types";
-import type { Answers, PlanChange, JournalWeek, ReflectionType } from "@/domain/reflection";
+import type {
+  Answers,
+  PlanChange,
+  JournalWeek,
+  ReflectionType,
+  ReflectionScheduleContext,
+  ReflectionSettings,
+} from "@/domain/reflection";
+import { currentReminderEndpoint } from "@/lib/reminders";
 import { REFLECTION_QUESTIONS } from "@/domain/constants";
 
 export function backupKey(data: JournalWeek, week: string) {
@@ -58,6 +66,28 @@ export function planWeek(week: string, changes: PlanChange[], effectiveFrom?: st
     changes,
     ...(effectiveFrom ? { effectiveFrom } : {}),
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  });
+}
+
+export async function fetchReflectionSettings() {
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const endpoint = await currentReminderEndpoint().catch(() => undefined);
+  return readJournal<ReflectionScheduleContext>({
+    type: "reflectionSettings",
+    timezone,
+    ...(endpoint ? { endpoint } : {}),
+  });
+}
+
+export function saveReflectionSettings(settings: ReflectionSettings, endpoint?: string) {
+  return mutateCloudWorkspace<ReflectionScheduleContext>({
+    type: "saveReflectionSettings",
+    weekday: settings.weekday,
+    local_time: settings.local_time,
+    timezone: settings.timezone,
+    reminders_enabled: settings.reminders_enabled,
+    revision: settings.revision,
+    ...(endpoint ? { endpoint } : {}),
   });
 }
 

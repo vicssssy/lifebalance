@@ -14,11 +14,14 @@ export async function enableDeviceReminders(): Promise<"granted" | "denied" | "u
   const keyPayload = (await keyResponse.json()) as { publicKey?: string };
   if (!keyResponse.ok || !keyPayload.publicKey) throw new Error("Не удалось включить уведомления.");
 
-  const registration = await navigator.serviceWorker.register("/reminder-service-worker.js");
-  const subscription = await registration.pushManager.subscribe({
-    userVisibleOnly: true,
-    applicationServerKey: base64UrlToUint8Array(keyPayload.publicKey),
-  });
+  await navigator.serviceWorker.register("/reminder-service-worker.js");
+  const registration = await navigator.serviceWorker.ready;
+  const subscription =
+    (await registration.pushManager.getSubscription()) ??
+    (await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: base64UrlToUint8Array(keyPayload.publicKey),
+    }));
   const response = await fetch("/api/push-subscription", {
     method: "POST",
     credentials: "same-origin",
@@ -30,4 +33,16 @@ export async function enableDeviceReminders(): Promise<"granted" | "denied" | "u
   });
   if (!response.ok) throw new Error("Не удалось сохранить устройство для напоминаний.");
   return "granted";
+}
+
+export async function currentReminderEndpoint(): Promise<string | undefined> {
+  if (
+    !("Notification" in window) ||
+    Notification.permission !== "granted" ||
+    !("serviceWorker" in navigator) ||
+    !("PushManager" in window)
+  )
+    return undefined;
+  const registration = await navigator.serviceWorker.getRegistration();
+  return (await registration?.pushManager.getSubscription())?.endpoint;
 }

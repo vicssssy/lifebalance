@@ -1,4 +1,5 @@
 import webpush from "web-push";
+import { deliverReflectionReminders } from "./reflection-reminders";
 
 type ReminderEnv = {
   VAPID_PUBLIC_KEY?: string;
@@ -57,6 +58,9 @@ function includesWeekday(value: string, date: string) {
 export async function deliverDueReminders(db: D1Database, env: ReminderEnv): Promise<void> {
   if (!env.VAPID_PUBLIC_KEY || !env.VAPID_PRIVATE_KEY || !env.VAPID_SUBJECT) return;
   webpush.setVapidDetails(env.VAPID_SUBJECT, env.VAPID_PUBLIC_KEY, env.VAPID_PRIVATE_KEY);
+  await deliverReflectionReminders(db, (subscription, payload) =>
+    webpush.sendNotification(subscription, JSON.stringify(payload), { TTL: 120 }),
+  );
   const subscriptions = await db
     .prepare("SELECT DISTINCT timezone FROM push_subscriptions")
     .all<{ timezone: string }>();

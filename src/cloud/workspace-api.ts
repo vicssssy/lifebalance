@@ -5,11 +5,13 @@ import {
   weekFacts,
   upcomingSchedules,
   planRange,
-  reflectionPeriod,
   monthEnd,
   monthlyFacts,
+  cycleForWeek,
+  applyReflectionSettings,
   type HistoricalAction,
 } from "@/domain/reflection";
+import { readReflectionContext } from "./reflection-settings";
 import { scheduleOn } from "@/domain/schedule";
 import type { WeeklyReflection, PlanChange } from "@/domain/reflection";
 import { deleteArchivedGoalData } from "./delete-archived-goal";
@@ -308,6 +310,15 @@ const weekKey = dateKey.refine((value) => validOccurrenceDate(value) && monday(v
 const weekOperation = { week: weekKey, timezone: z.string().min(1).max(100) };
 const operationSchema = z.discriminatedUnion("type", [
   z.object({
+    type: z.literal("saveReflectionSettings"),
+    weekday: z.number().int().min(1).max(7),
+    local_time: z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/),
+    timezone: z.string().min(1).max(100),
+    reminders_enabled: z.boolean(),
+    revision: z.number().int().nonnegative(),
+    endpoint: z.string().url().max(4000).optional(),
+  }),
+  z.object({
     type: z.literal("writeWeek"),
     ...weekOperation,
     mode: z.enum(["draft", "complete", "edit"]),
@@ -418,6 +429,11 @@ const operationSchema = z.discriminatedUnion("type", [
 ]);
 
 const requestSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("reflectionSettings"),
+    timezone: z.string().min(1).max(100),
+    endpoint: z.string().url().max(4000).optional(),
+  }),
   z.object({
     type: z.literal("week"),
     week: weekKey,
@@ -1046,7 +1062,7 @@ async function readWeek(db: D1Database, workspaceId: string, week: string) {
   const row = await db
     .prepare(
       `SELECT id,week_start,week_end,status,real_result,effective_actions,obstacles,system_change,next_experiment,
- created_at,updated_at,completed_at,revision,facts_snapshot_json,reflection_type,month_start,reflection_timezone,facts_finalized_at FROM weekly_reflections WHERE workspace_id=? AND week_start=?`,
+ created_at,updated_at,completed_at,revision,facts_snapshot_json,reflection_type,month_start,reflection_timezone,facts_finalized_at,planned_date FROM weekly_reflections WHERE workspace_id=? AND week_start=?`,
     )
     .bind(workspaceId, week)
     .first<WeeklyReflection & { facts_snapshot_json: string | null }>();
@@ -1150,16 +1166,111 @@ async function mutate(
 ): Promise<unknown> {
   const now = new Date().toISOString();
   switch (operation.type) {
+    case "saveReflectionSettings": {
+      localToday(operation.timezone);
+      const context = await readReflectionContext(db, workspaceId, operation.timezone);
+      if (context.settings.revision !== operation.revision)
+        throw new WorkspaceRequestError("Настройки изменились. Обнови страницу.", 409);
+      if (
+        operation.reminders_enabled &&
+        (!context.settings.reminders_enabled || operation.endpoint)
+      ) {
+        const subscription =
+          operation.endpoint &&
+          (await db
+            .prepare("SELECT 1 FROM push_subscriptions WHERE workspace_id=? AND endpoint=?")
+            .bind(workspaceId, operation.endpoint)
+            .first());
+        if (!subscription)
+          throw new WorkspaceRequestError("Сначала подключи уведомления на этом устройстве.", 400);
+      }
+      const updated = applyReflectionSettings(context, {
+        ...context.settings,
+        weekday: operation.weekday,
+        local_time: operation.local_time,
+        timezone: operation.timezone,
+        reminders_enabled: operation.reminders_enabled,
+      });
+      const settings = updated.settings;
+      const statements = [
+        db
+          .prepare(
+            `INSERT INTO reflection_settings(workspace_id,weekday,local_time,timezone,reminders_enabled,effective_week,revision,updated_at)
+          VALUES(?,?,?,?,?,?,1,?) ON CONFLICT(workspace_id) DO UPDATE SET weekday=excluded.weekday,local_time=excluded.local_time,
+          timezone=excluded.timezone,reminders_enabled=excluded.reminders_enabled,effective_week=excluded.effective_week,revision=reflection_settings.revision+1,updated_at=excluded.updated_at
+          WHERE reflection_settings.revision=?`,
+          )
+          .bind(
+            workspaceId,
+            settings.weekday,
+            settings.local_time,
+            settings.timezone,
+            Number(settings.reminders_enabled),
+            settings.effective_week,
+            now,
+            operation.revision,
+          ),
+      ];
+      if (operation.reminders_enabled && operation.endpoint) {
+        statements.push(
+          db
+            .prepare(
+              `UPDATE push_subscriptions SET reflection_enabled=1 WHERE workspace_id=? AND endpoint=?
+          AND EXISTS(SELECT 1 FROM reflection_settings WHERE workspace_id=? AND revision=? AND updated_at=?)`,
+            )
+            .bind(workspaceId, operation.endpoint, workspaceId, operation.revision + 1, now),
+        );
+      }
+      if (context.settings.weekday !== settings.weekday) {
+        const row = updated.history[0];
+        if (row) {
+          statements.push(
+            db
+              .prepare(
+                "DELETE FROM reflection_schedule_history WHERE workspace_id=? AND effective_week>=? AND EXISTS(SELECT 1 FROM reflection_settings WHERE workspace_id=? AND revision=? AND updated_at=?)",
+              )
+              .bind(workspaceId, row.effective_week, workspaceId, operation.revision + 1, now),
+          );
+          statements.push(
+            db
+              .prepare(
+                `INSERT INTO reflection_schedule_history(workspace_id,effective_week,weekday)
+            SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM reflection_settings WHERE workspace_id=? AND revision=? AND updated_at=?)`,
+              )
+              .bind(
+                workspaceId,
+                row.effective_week,
+                row.weekday,
+                workspaceId,
+                operation.revision + 1,
+                now,
+              ),
+          );
+        }
+      }
+      const result = await db.batch(statements);
+      if (!result[0]?.meta.changes)
+        throw new WorkspaceRequestError("Настройки изменились. Обнови страницу.", 409);
+      return readReflectionContext(db, workspaceId, operation.timezone);
+    }
     case "writeWeek": {
       const { week, mode, answers, revision } = operation;
       const today = localToday(operation.timezone);
       if (week > today) throw new WorkspaceRequestError("Эта неделя ещё не началась.", 400);
       const existing = await readWeek(db, workspaceId, week);
+      const context = await readReflectionContext(db, workspaceId, operation.timezone);
+      const cycle = cycleForWeek(context, week);
+      if (
+        !existing &&
+        operation.reflectionType === "monthly" &&
+        cycle.reflection_type !== "monthly"
+      )
+        throw new WorkspaceRequestError("Период рефлексии изменился. Обнови страницу.", 409);
       const period =
         existing ??
         (operation.reflectionType === "weekly"
           ? ({ reflection_type: "weekly", month_start: null } as const)
-          : reflectionPeriod(week));
+          : cycle);
       if (
         !existing &&
         period.month_start &&
@@ -1197,8 +1308,8 @@ async function mutate(
               .prepare(
                 `INSERT INTO weekly_reflections
         (id,workspace_id,week_start,week_end,status,real_result,effective_actions,obstacles,system_change,next_experiment,
-        created_at,updated_at,completed_at,facts_snapshot_json,reflection_type,month_start,reflection_timezone,facts_finalized_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id,week_start) DO NOTHING`,
+        created_at,updated_at,completed_at,facts_snapshot_json,reflection_type,month_start,reflection_timezone,facts_finalized_at,planned_date)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
               )
               .bind(
                 crypto.randomUUID(),
@@ -1215,6 +1326,7 @@ async function mutate(
                 period.month_start,
                 timezone,
                 finalizedAt,
+                cycle.planned_date,
               )
               .run()
           : await db
@@ -2036,6 +2148,21 @@ export async function handleWorkspaceApi(request: Request, db: D1Database): Prom
     await initializeWorkspace(db, workspace, seedDate, legacy);
     await finalizeMonthlyReflections(db, workspace.id);
 
+    if (parsed.type === "reflectionSettings") {
+      localToday(parsed.timezone);
+      const context = await readReflectionContext(db, workspace.id, parsed.timezone);
+      const deviceEnabled = Boolean(
+        parsed.endpoint &&
+        (await db
+          .prepare(
+            "SELECT 1 FROM push_subscriptions WHERE workspace_id=? AND endpoint=? AND reflection_enabled=1",
+          )
+          .bind(workspace.id, parsed.endpoint)
+          .first()),
+      );
+      return json({ data: { ...context, deviceEnabled } }, 200, workspace.cookie);
+    }
+
     if (parsed.type === "bootstrap") {
       const data = await readWorkspace(db, workspace.id);
       return json({ data }, 200, workspace.cookie);
@@ -2055,7 +2182,11 @@ export async function handleWorkspaceApi(request: Request, db: D1Database): Prom
           month_start: string | null;
         }>();
       const entry = await readWeek(db, workspace.id, parsed.week);
-      const period = entry ?? reflectionPeriod(parsed.week);
+      const cycle = cycleForWeek(
+        await readReflectionContext(db, workspace.id, parsed.timezone ?? "UTC"),
+        parsed.week,
+      );
+      const period = entry ?? cycle;
       const legacyMonth =
         !entry && period.month_start && (await hasLegacyMonth(db, workspace.id, period.month_start))
           ? period.month_start
@@ -2089,7 +2220,7 @@ export async function handleWorkspaceApi(request: Request, db: D1Database): Prom
       const rows = await db
         .prepare(
           `
-       SELECT week_start period, CASE reflection_type WHEN 'monthly' THEN 'monthly' ELSE 'week' END kind, substr(real_result,1,250) preview, week_end ending, month_start
+       SELECT week_start period, CASE reflection_type WHEN 'monthly' THEN 'monthly' ELSE 'week' END kind, substr(real_result,1,250) preview, coalesce(planned_date,week_end) ending, month_start
        FROM weekly_reflections WHERE workspace_id=? AND status='completed'
        UNION ALL
        SELECT month, 'month', substr(real_result,1,250), date(month,'+1 month','-1 day'), month
@@ -2152,7 +2283,7 @@ export async function handlePushSubscriptionApi(
     const now = new Date().toISOString();
     await db
       .prepare(
-        "INSERT INTO push_subscriptions (id, workspace_id, endpoint, p256dh, auth, timezone, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET workspace_id = excluded.workspace_id, p256dh = excluded.p256dh, auth = excluded.auth, timezone = excluded.timezone, updated_at = excluded.updated_at",
+        "INSERT INTO push_subscriptions (id, workspace_id, endpoint, p256dh, auth, timezone, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(endpoint) DO UPDATE SET reflection_enabled = CASE WHEN push_subscriptions.workspace_id=excluded.workspace_id THEN push_subscriptions.reflection_enabled ELSE 0 END, workspace_id = excluded.workspace_id, p256dh = excluded.p256dh, auth = excluded.auth, timezone = excluded.timezone, updated_at = excluded.updated_at",
       )
       .bind(
         crypto.randomUUID(),

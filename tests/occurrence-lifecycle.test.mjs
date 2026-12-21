@@ -238,7 +238,14 @@ const {
   monthEnd,
   reflectionQuestions,
   monthlyFacts,
+  cycleForWeek,
+  defaultReflectionSettings,
+  applyReflectionSettings,
+  currentReflectionWeek,
+  nextReflection,
+  reflectionReminderDue,
 } = load(path.join(root, "src/domain/reflection.ts"));
+const { deliverReflectionReminders } = load(path.join(root, "src/cloud/reflection-reminders.ts"));
 const answers = {
   real_result: "Получилось",
   effective_actions: "Отдых",
@@ -256,6 +263,168 @@ const weekWrite = (week, mode, revision = 0, values = answers) => ({
 });
 const currentMonday = monday(new Date().toISOString().slice(0, 10));
 const previousMonday = shiftDay(currentMonday, -7);
+
+test("Reflection settings: all seven days, leap and ordinary months, local time and DST", () => {
+  for (let weekday = 1; weekday <= 7; weekday++) {
+    const context = {
+      settings: { ...defaultReflectionSettings("UTC"), weekday },
+      history: [{ effective_week: "2026-01-05", weekday }],
+      entries: [],
+      legacyMonths: [],
+    };
+    for (const month of ["2026-02-01", "2028-02-01", "2026-04-01", "2026-12-01", "2027-01-01"]) {
+      let monthly = 0;
+      for (let week = monday(month); week <= monthEnd(month); week = shiftDay(week, 7)) {
+        const cycle = cycleForWeek(context, week);
+        if (cycle.planned_date.slice(0, 7) !== month.slice(0, 7)) continue;
+        assert.equal(
+          cycle.reflection_type,
+          shiftDay(cycle.planned_date, 7) > monthEnd(month) ? "monthly" : "weekly",
+        );
+        monthly += Number(cycle.reflection_type === "monthly");
+      }
+      assert.equal(monthly, 1);
+    }
+  }
+  const settings = {
+    ...defaultReflectionSettings("America/New_York"),
+    local_time: "02:30",
+    reminders_enabled: true,
+  };
+  assert.equal(reflectionReminderDue(settings, new Date("2027-03-14T07:00:00Z")), true);
+  assert.equal(reflectionReminderDue(settings, new Date("2027-03-14T07:30:00Z")), false);
+  const iso = { ...settings, timezone: "Asia/Jerusalem", local_time: "10:00", weekday: 1 };
+  assert.equal(reflectionReminderDue(iso, new Date("2026-12-21T08:00:00Z")), true);
+  assert.equal(
+    reflectionReminderDue({ ...iso, timezone: "UTC" }, new Date("2026-12-21T08:00:00Z")),
+    false,
+  );
+});
+
+test("Reflection settings: change day without changing completed cycle or adding duplicate closing month", () => {
+  const initial = {
+    settings: defaultReflectionSettings("UTC"),
+    history: [],
+    entries: [],
+    legacyMonths: [],
+  };
+  const now = new Date("2026-12-28T09:00:00Z");
+  const previous = cycleForWeek(initial, "2026-12-21");
+  const updated = applyReflectionSettings(
+    initial,
+    { ...initial.settings, weekday: 1, local_time: "12:00" },
+    now,
+  );
+  assert.equal(cycleForWeek(updated, "2026-12-28").reflection_type, "weekly");
+  assert.deepEqual(cycleForWeek(updated, "2026-12-21"), previous);
+  assert.equal(nextReflection(updated, now).planned_date, "2026-12-28");
+  assert.equal(currentReflectionWeek(updated, "2026-12-28"), "2026-12-28");
+  const done = {
+    ...updated,
+    entries: [{ ...cycleForWeek(updated, "2026-12-28"), status: "completed" }],
+  };
+  assert.equal(nextReflection(done, now).planned_date, "2027-01-04");
+  const changed = applyReflectionSettings(done, { ...done.settings, weekday: 3 }, now);
+  assert.equal(nextReflection(changed, now).planned_date, "2027-01-06");
+});
+
+test(
+  "Reflection settings API and scheduled delivery: opt-in per device, completed and duplicate guards, settings change and expired subscription",
+  { skip: !!process.env.LIFEBALANCE_TEST_URL },
+  async (t) => {
+    simulatedNow = "2026-12-21T08:00:00Z";
+    t.after(() => {
+      simulatedNow = undefined;
+    });
+    const { request, mutate, db } = await workspace(t);
+    const workspaceId = (await db.prepare("SELECT id FROM workspaces").first()).id;
+    const readSettings = async () =>
+      (await request({ type: "reflectionSettings", timezone: "UTC" })).data;
+    const initial = await readSettings();
+    assert.equal(initial.settings.weekday, 7);
+    assert.equal(initial.settings.reminders_enabled, false);
+    const endpoint = "https://push.example.test/qa";
+    const operation = {
+      type: "saveReflectionSettings",
+      weekday: 2,
+      local_time: "10:00",
+      timezone: "UTC",
+      reminders_enabled: true,
+      revision: 0,
+      endpoint,
+    };
+    await mutate(operation, 400);
+    await db
+      .prepare(
+        "INSERT INTO push_subscriptions(id,workspace_id,endpoint,p256dh,auth,timezone,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+      )
+      .bind("device", workspaceId, endpoint, "public", "auth", "UTC", "now", "now")
+      .run();
+    await mutate(operation);
+    assert.deepEqual((await readSettings()).settings, {
+      weekday: 2,
+      local_time: "10:00",
+      timezone: "UTC",
+      reminders_enabled: true,
+      effective_week: "2026-12-21",
+      revision: 1,
+    });
+    assert.equal(
+      (await request({ type: "reflectionSettings", timezone: "UTC", endpoint })).data.deviceEnabled,
+      true,
+    );
+    const sends = [];
+    const send = async (subscription, payload) => {
+      sends.push({ subscription, payload });
+    };
+    await deliverReflectionReminders(db, send, new Date("2026-12-22T09:59:00Z"));
+    assert.equal(sends.length, 0);
+    await Promise.all([
+      deliverReflectionReminders(db, send, new Date("2026-12-22T10:00:00Z")),
+      deliverReflectionReminders(db, send, new Date("2026-12-22T10:00:00Z")),
+    ]);
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0].payload.title, "Время подвести итоги недели");
+    assert.equal(sends[0].payload.url, "/reflection?week=2026-12-21&view=write");
+    await deliverReflectionReminders(db, send, new Date("2026-12-22T10:05:00Z"));
+    assert.equal(sends.length, 1);
+    simulatedNow = "2026-12-22T11:00:00Z";
+    await mutate(weekWrite("2026-12-21", "draft"));
+    const draft = (await request({ type: "week", week: "2026-12-21" })).data.entry;
+    assert.equal(draft.planned_date, "2026-12-22");
+    await mutate({ ...operation, weekday: 3, revision: 1 });
+    assert.deepEqual((await request({ type: "week", week: "2026-12-21" })).data.entry, draft);
+    await deliverReflectionReminders(db, send, new Date("2026-12-23T10:00:00Z"));
+    assert.equal(sends.length, 1);
+    await deliverReflectionReminders(db, send, new Date("2026-12-30T10:00:00Z"));
+    assert.equal(sends[1].payload.title, "Время подвести итоги месяца");
+    simulatedNow = "2026-12-30T11:00:00Z";
+    await mutate(weekWrite("2026-12-28", "complete"));
+    await deliverReflectionReminders(db, send, new Date("2026-12-30T10:05:00Z"));
+    assert.equal(sends.length, 2);
+    await mutate({
+      ...operation,
+      weekday: 3,
+      local_time: "12:00",
+      revision: 2,
+      reminders_enabled: false,
+    });
+    await deliverReflectionReminders(db, send, new Date("2027-01-06T12:00:00Z"));
+    assert.equal(sends.length, 2);
+    await mutate({ ...operation, weekday: 3, local_time: "12:00", revision: 3 });
+    await deliverReflectionReminders(
+      db,
+      async () => {
+        throw { statusCode: 410 };
+      },
+      new Date("2027-01-06T12:00:00Z"),
+    );
+    assert.equal(
+      await db.prepare("SELECT 1 FROM push_subscriptions WHERE id='device'").first(),
+      null,
+    );
+  },
+);
 
 test("Weekly migration leaves a populated monthly journal intact and creates no synthetic weeks", () => {
   const sql = new DatabaseSync(":memory:");
