@@ -5,7 +5,7 @@ import {
   reflectionLocalParts,
   reflectionReminderDue,
   type ReflectionSettings,
-} from "@/domain/reflection";
+} from "../domain/reflection";
 import { readReflectionContext } from "./reflection-settings";
 
 type Device = {

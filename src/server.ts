@@ -3,7 +3,6 @@ import "./lib/error-capture";
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 import { handlePushSubscriptionApi, handleWorkspaceApi } from "./cloud/workspace-api";
-import { deliverDueReminders } from "./cloud/reminder-delivery";
 
 type RuntimeEnv = Cloudflare.Env & {
   VAPID_PUBLIC_KEY?: string;
@@ -91,8 +90,5 @@ export default {
         headers: { "content-type": "text/html; charset=utf-8" },
       });
     }
-  },
-  async scheduled(_controller: ScheduledController, env: RuntimeEnv) {
-    if (env.DB) await deliverDueReminders(env.DB, env);
   },
 };

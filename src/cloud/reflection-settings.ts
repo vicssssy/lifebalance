@@ -3,7 +3,7 @@ import {
   type ReflectionScheduleContext,
   type ReflectionSettings,
   shiftDay,
-} from "@/domain/reflection";
+} from "../domain/reflection";
 
 export async function readReflectionContext(
   db: D1Database,
