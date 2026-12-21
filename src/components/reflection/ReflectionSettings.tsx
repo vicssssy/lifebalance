@@ -105,14 +105,16 @@ export function ReflectionSettingsPage({
           />
         </Field>
         <Field label="Время рефлексии">
-          <input
-            type="time"
-            required
-            aria-label="Время рефлексии"
-            value={settings.local_time}
-            onChange={(e) => setSettings((s) => ({ ...s, local_time: e.target.value }))}
-            className="inset-field min-h-12 w-full rounded-[18px] px-4 py-3 text-[16px] focus:border-primary/40 focus:outline-none focus:ring-2 focus:ring-ring/25"
-          />
+          <div className="flex w-full min-w-0">
+            <input
+              type="time"
+              required
+              aria-label="Время рефлексии"
+              value={settings.local_time}
+              onChange={(e) => setSettings((s) => ({ ...s, local_time: e.target.value }))}
+              className="inset-field box-border block min-h-12 w-full min-w-0 max-w-full flex-1 appearance-none rounded-[18px] px-4 py-3 text-[16px] focus:border-primary/40 focus:outline-none focus:ring-2 focus:ring-ring/25"
+            />
+          </div>
         </Field>
         <Field label="Напоминания" hint="Напоминать о рефлексии в выбранный день и время">
           <Card padding="md" className="flex min-h-12 items-center justify-between gap-3">
