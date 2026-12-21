@@ -11,6 +11,8 @@ import { WEEKDAYS } from "@/domain/constants";
 import {
   type PlanChange,
   type WeeklyReflection,
+  planRange,
+  defaultPlanDate,
   shiftDay,
   upcomingSchedules,
 } from "@/domain/reflection";
@@ -27,13 +29,16 @@ export function WeekPlan({
   onDone: () => void;
 }) {
   const { source, isLoading } = usePlannerSource();
-  const start = shiftDay(entry.week_start, 7),
-    end = shiftDay(start, 6);
-  const from = start < today ? today : start;
+  const monthly = entry.reflection_type === "monthly";
+  const [effectiveFrom, setEffectiveFrom] = useState(defaultPlanDate(entry, today));
+  const { from, end } = planRange(entry.week_start, today, effectiveFrom);
+  const validFrom = from >= today && from <= end;
   const [changes, setChanges] = useState<Record<string, PlanChange>>({});
   const [open, setOpen] = useState<string | null>(null);
   const finished = useRef(false);
-  const save = usePlannerMutation((updates: PlanChange[]) => planWeek(entry.week_start, updates));
+  const save = usePlannerMutation((updates: PlanChange[]) =>
+    planWeek(entry.week_start, updates, effectiveFrom),
+  );
   const dirty = Object.values(changes);
   useBlocker({
     enableBeforeUnload: () => dirty.length > 0 && !finished.current,
@@ -59,7 +64,30 @@ export function WeekPlan({
           <p className="whitespace-pre-wrap break-words leading-relaxed">{entry.next_experiment}</p>
         </Card>
       )}
-      {from !== start && (
+      <label className="block space-y-2">
+        <span className="field-label">Изменения вступают в силу</span>
+        <input
+          type="date"
+          min={today}
+          required
+          className="inset-field block min-h-11 w-full rounded-xl px-3"
+          value={from}
+          disabled={save.isPending}
+          onChange={(event) => {
+            const date = event.target.value;
+            if (!date || date < today) return;
+            if (
+              dirty.length &&
+              !window.confirm("Изменить дату и сбросить несохранённые настройки действий?")
+            )
+              return;
+            setEffectiveFrom(date);
+            setChanges({});
+            setOpen(null);
+          }}
+        />
+      </label>
+      {!monthly && !effectiveFrom && from !== shiftDay(entry.week_start, 7) && (
         <p className="text-sm text-muted-foreground">
           Неделя уже началась. Изменения действуют с сегодняшнего дня.
         </p>
@@ -68,7 +96,7 @@ export function WeekPlan({
         {isLoading ? (
           <p role="status">Загружаем действия…</p>
         ) : !items.size ? (
-          <p className="text-muted-foreground">На оставшиеся дни нет действий для настройки.</p>
+          <p className="text-muted-foreground">На выбранный период нет действий для настройки.</p>
         ) : null}
         {Array.from(items, ([id, item]) => {
           const s = item.schedule;
@@ -171,7 +199,13 @@ export function WeekPlan({
                             checked={current.onlyWeek === onlyWeek}
                             onChange={() => modify({ onlyWeek })}
                           />
-                          {onlyWeek ? "Только на следующую неделю" : "Начиная со следующей недели"}
+                          {effectiveFrom
+                            ? onlyWeek
+                              ? "Только на выбранные 7 дней"
+                              : "Начиная с выбранной даты"
+                            : onlyWeek
+                              ? "Только на следующую неделю"
+                              : "Начиная со следующей недели"}
                         </label>
                       ))}
                       {source.occurrenceOverrides?.some(
@@ -203,7 +237,7 @@ export function WeekPlan({
         </p>
       )}
       <PrimaryButton
-        disabled={invalid || isLoading}
+        disabled={invalid || isLoading || !validFrom}
         loading={save.isPending}
         onClick={() => {
           const updates = dirty.filter((c) => {

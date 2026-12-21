@@ -3,16 +3,33 @@ import { useBlocker } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { writeWeek, backupKey, recoverDraft } from "@/data/reflections";
 import { REFLECTION_QUESTIONS } from "@/domain/constants";
-import { weekFacts, type Answers, type JournalWeek, type WeekFact } from "@/domain/reflection";
+import {
+  reflectionQuestions,
+  weekFacts,
+  type Answers,
+  type JournalWeek,
+  type WeekFact,
+} from "@/domain/reflection";
 import { usePlannerSource } from "@/hooks/useAppData";
 import { Section } from "@/components/ui/layout";
 import { PrimaryButton } from "@/components/fields";
 import { Textarea } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
 
-export function WeekResults({ facts }: { facts: WeekFact[] }) {
+export function WeekResults({
+  facts,
+  provisional = false,
+}: {
+  facts: WeekFact[];
+  provisional?: boolean;
+}) {
   return (
     <Section title="Твои результаты">
+      {provisional && (
+        <p className="text-sm text-muted-foreground">
+          Промежуточные итоги. Статистика обновится до конца месяца.
+        </p>
+      )}
       {facts.length ? (
         <Card className="divide-y divide-border/60 px-4">
           {facts.map((f) => (
@@ -49,6 +66,7 @@ export function WeekEditor({
   const { source, isLoading } = usePlannerSource();
   const client = useQueryClient();
   const { entry } = data;
+  const monthly = data.period.reflection_type === "monthly";
   const editing = entry?.status === "completed";
   const key = backupKey(data, week);
   const [backup] = useState(() => recoverDraft(data, week));
@@ -72,13 +90,20 @@ export function WeekEditor({
     (value: Answers | null) => {
       try {
         if (value)
-          localStorage.setItem(key, JSON.stringify({ revision: revision.current, answers: value }));
+          localStorage.setItem(
+            key,
+            JSON.stringify({
+              revision: revision.current,
+              answers: value,
+              reflection_type: data.period.reflection_type,
+            }),
+          );
         else localStorage.removeItem(key);
       } catch {
         /* The server remains available with browser storage disabled. */
       }
     },
-    [key],
+    [key, data.period.reflection_type],
   );
 
   const save = useCallback(
@@ -92,6 +117,7 @@ export function WeekEditor({
             value,
             final ? (editing ? "edit" : "complete") : "draft",
             revision.current,
+            data.period.reflection_type,
           );
           revision.current = result.revision;
           if (pending.current === value) pending.current = null;
@@ -120,7 +146,7 @@ export function WeekEditor({
       queue.current = queue.current.then(send);
       return queue.current;
     },
-    [answers, client, editing, onSaved, protect, week],
+    [answers, client, editing, onSaved, protect, week, data.period.reflection_type],
   );
 
   useEffect(() => {
@@ -147,18 +173,22 @@ export function WeekEditor({
     <div className="space-y-8">
       {!editing && (
         <p className="leading-relaxed text-muted-foreground">
-          Посмотри на прошедшую неделю, пойми, что действительно сработало, и определи, какие
-          изменения стоит внести на следующей неделе.
+          {monthly
+            ? "Посмотри на прошедший месяц, пойми, что действительно сработало, и определи, что хочешь изменить"
+            : "Посмотри на прошедшую неделю, пойми, что действительно сработало, и определи, какие изменения стоит внести на следующей неделе."}
         </p>
       )}
-      {isLoading && !editing ? (
+      {isLoading && !editing && !monthly ? (
         <p role="status">Загружаем результаты…</p>
       ) : (
-        <WeekResults facts={entry?.facts ?? weekFacts(source, week, today)} />
+        <WeekResults
+          facts={data.monthlyFacts ?? entry?.facts ?? weekFacts(source, week, today)}
+          provisional={data.provisional}
+        />
       )}
-      <Section title="Вопросы недели">
+      <Section title={monthly ? "Вопросы месяца" : "Вопросы недели"}>
         <fieldset disabled={saving} className="min-w-0 space-y-6">
-          {REFLECTION_QUESTIONS.map((q) => (
+          {reflectionQuestions(data.period.reflection_type).map((q) => (
             <label key={q.field} className="block space-y-2">
               <span className="field-label block">{q.question}</span>
               <Textarea
@@ -177,7 +207,7 @@ export function WeekEditor({
                   setAnswers(next);
                 }}
               />
-              {"hint" in q && <span className="block text-sm text-muted-foreground">{q.hint}</span>}
+              {q.hint && <span className="block text-sm text-muted-foreground">{q.hint}</span>}
             </label>
           ))}
         </fieldset>

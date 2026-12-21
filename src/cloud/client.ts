@@ -41,7 +41,7 @@ export async function fetchCloudWorkspace(): Promise<CloudWorkspacePayload> {
 }
 
 export async function readJournal<T>(
-  request: { type: "week"; week: string } | { type: "history"; offset: number },
+  request: { type: "week"; week: string; timezone?: string } | { type: "history"; offset: number },
 ): Promise<T> {
   await initialize();
   return post<T>(request);

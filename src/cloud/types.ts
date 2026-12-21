@@ -1,4 +1,4 @@
-import type { Answers, PlanChange } from "@/domain/reflection";
+import type { Answers, PlanChange, ReflectionType } from "@/domain/reflection";
 import type { PlannerRecords } from "@/domain/occurrences";
 import type {
   Action,
@@ -94,8 +94,15 @@ export type CloudWorkspaceOperation =
       mode: "draft" | "complete" | "edit";
       answers: Answers;
       revision: number;
+      reflectionType?: ReflectionType;
     }
-  | { type: "planWeek"; week: string; timezone: string; changes: PlanChange[] }
+  | {
+      type: "planWeek";
+      week: string;
+      timezone: string;
+      changes: PlanChange[];
+      effectiveFrom?: string;
+    }
   | {
       type: "createGoal";
       lifeAreaId: string;
@@ -114,6 +121,7 @@ export type CloudWorkspaceOperation =
     }
   | {
       type: "updateAction";
+      timezone?: string;
       actionId: string;
       patch: Partial<
         Pick<
@@ -137,6 +145,7 @@ export type CloudWorkspaceOperation =
   | { type: "reorderRitualItems"; orderedIds: string[] }
   | {
       type: "updateSchedule";
+      timezone?: string;
       scheduleId: string;
       patch: Partial<
         Pick<Schedule, "weekdays" | "scheduled_date" | "start_time" | "duration_seconds">

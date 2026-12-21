@@ -1,5 +1,15 @@
 import { z } from "zod";
-import { monday, shiftDay, weekFacts, upcomingSchedules } from "@/domain/reflection";
+import {
+  monday,
+  shiftDay,
+  weekFacts,
+  upcomingSchedules,
+  planRange,
+  reflectionPeriod,
+  monthEnd,
+  monthlyFacts,
+  type HistoricalAction,
+} from "@/domain/reflection";
 import { scheduleOn } from "@/domain/schedule";
 import type { WeeklyReflection, PlanChange } from "@/domain/reflection";
 import { deleteArchivedGoalData } from "./delete-archived-goal";
@@ -301,12 +311,14 @@ const operationSchema = z.discriminatedUnion("type", [
     type: z.literal("writeWeek"),
     ...weekOperation,
     mode: z.enum(["draft", "complete", "edit"]),
+    reflectionType: z.enum(["weekly", "monthly"]).optional(),
     revision: z.number().int().nonnegative(),
     answers: reflectionSchema.omit({ id: true, month: true }),
   }),
   z.object({
     type: z.literal("planWeek"),
     ...weekOperation,
+    effectiveFrom: dateKey.optional(),
     changes: z
       .array(
         z.object({
@@ -346,7 +358,12 @@ const operationSchema = z.discriminatedUnion("type", [
     actionId: id,
     draft: actionConfigurationDraftSchema,
   }),
-  z.object({ type: z.literal("updateAction"), actionId: id, patch: actionPatchSchema }),
+  z.object({
+    type: z.literal("updateAction"),
+    actionId: id,
+    patch: actionPatchSchema,
+    timezone: z.string().max(100).optional(),
+  }),
   z.object({
     type: z.literal("addRitualItem"),
     actionId: id,
@@ -355,7 +372,12 @@ const operationSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("updateRitualItem"), itemId: id, patch: ritualPatchSchema }),
   z.object({ type: z.literal("reorderRitualItems"), orderedIds: z.array(id).min(1).max(1_000) }),
-  z.object({ type: z.literal("updateSchedule"), scheduleId: id, patch: schedulePatchSchema }),
+  z.object({
+    type: z.literal("updateSchedule"),
+    scheduleId: id,
+    patch: schedulePatchSchema,
+    timezone: z.string().max(100).optional(),
+  }),
   z.object({
     type: z.literal("rescheduleOccurrence"),
     scheduleId: id,
@@ -396,7 +418,11 @@ const operationSchema = z.discriminatedUnion("type", [
 ]);
 
 const requestSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("week"), week: weekKey }),
+  z.object({
+    type: z.literal("week"),
+    week: weekKey,
+    timezone: z.string().min(1).max(100).optional(),
+  }),
   z.object({
     type: z.literal("history"),
     offset: z.number().int().nonnegative(),
@@ -927,11 +953,15 @@ async function applyWeekPlan(
   week: string,
   today: string,
   changes: PlanChange[],
+  effectiveFrom?: string,
 ) {
-  const start = shiftDay(week, 7),
-    end = shiftDay(week, 13);
-  const from = start < today ? today : start;
-  if (from > end || new Set(changes.map((c) => c.scheduleId)).size !== changes.length)
+  const { from, end } = planRange(week, today, effectiveFrom);
+  if (
+    from < today ||
+    from > end ||
+    !validOccurrenceDate(from) ||
+    new Set(changes.map((c) => c.scheduleId)).size !== changes.length
+  )
     throw new WorkspaceRequestError("Проверь период и выбранные действия.", 400);
   const data = await readWorkspace(db, workspaceId);
   const source = { ...data.source, goals: data.goals };
@@ -969,7 +999,7 @@ async function applyWeekPlan(
       )
     )
       throw new WorkspaceRequestError(
-        "Выбери свободную дату в пределах недели и срока действия.",
+        "Выбери свободную дату в пределах выбранного периода и срока действия.",
         400,
       );
     return (
@@ -1016,7 +1046,7 @@ async function readWeek(db: D1Database, workspaceId: string, week: string) {
   const row = await db
     .prepare(
       `SELECT id,week_start,week_end,status,real_result,effective_actions,obstacles,system_change,next_experiment,
- created_at,updated_at,completed_at,revision,facts_snapshot_json FROM weekly_reflections WHERE workspace_id=? AND week_start=?`,
+ created_at,updated_at,completed_at,revision,facts_snapshot_json,reflection_type,month_start,reflection_timezone,facts_finalized_at FROM weekly_reflections WHERE workspace_id=? AND week_start=?`,
     )
     .bind(workspaceId, week)
     .first<WeeklyReflection & { facts_snapshot_json: string | null }>();
@@ -1030,6 +1060,89 @@ async function readWeek(db: D1Database, workspaceId: string, week: string) {
   };
 }
 
+async function hasLegacyMonth(db: D1Database, workspaceId: string, month: string) {
+  return Boolean(
+    await db
+      .prepare("SELECT 1 FROM reflections WHERE workspace_id=? AND month=?")
+      .bind(workspaceId, month)
+      .first(),
+  );
+}
+
+async function readMonthlyFacts(db: D1Database, workspaceId: string, month: string, today: string) {
+  const [data, history] = await Promise.all([
+    readWorkspace(db, workspaceId),
+    db
+      .prepare(
+        `SELECT effective_until,configuration_json FROM reflection_action_history
+      WHERE workspace_id=? AND effective_until>? ORDER BY effective_until,id`,
+      )
+      .bind(workspaceId, month)
+      .all<{ effective_until: string; configuration_json: string }>(),
+  ]);
+  return monthlyFacts(
+    { ...data.source, goals: data.goals },
+    history.results.map((row) => ({
+      ...(JSON.parse(row.configuration_json) as Omit<HistoricalAction, "effective_until">),
+      effective_until: row.effective_until,
+    })),
+    month,
+    today,
+  );
+}
+
+/** Finalize before a later mutation can change the facts of a closed month.
+ * Only the snapshot is updated, so a concurrent text edit keeps its revision. */
+async function finalizeMonthlyReflections(db: D1Database, workspaceId: string) {
+  const rows = await db
+    .prepare(
+      `SELECT week_start,month_start,reflection_timezone FROM weekly_reflections
+    WHERE workspace_id=? AND reflection_type='monthly' AND status='completed'
+    AND facts_finalized_at IS NULL`,
+    )
+    .bind(workspaceId)
+    .all<{ week_start: string; month_start: string; reflection_timezone: string }>();
+  for (const row of rows.results) {
+    const today = localToday(row.reflection_timezone);
+    if (today <= monthEnd(row.month_start)) continue;
+    const facts = await readMonthlyFacts(db, workspaceId, row.month_start, today);
+    await db
+      .prepare(
+        `UPDATE weekly_reflections SET facts_snapshot_json=?,facts_finalized_at=?
+      WHERE workspace_id=? AND week_start=? AND facts_finalized_at IS NULL AND status='completed'`,
+      )
+      .bind(JSON.stringify(facts), new Date().toISOString(), workspaceId, row.week_start)
+      .run();
+  }
+}
+
+function historicalActionStatements(
+  db: D1Database,
+  workspaceId: string,
+  data: CloudWorkspacePayload,
+  day: string,
+  actionIds: Set<string>,
+) {
+  return data.source.actions
+    .filter((action) => actionIds.has(action.id))
+    .map((action) =>
+      db
+        .prepare(
+          `INSERT INTO reflection_action_history(workspace_id,action_id,effective_until,configuration_json) VALUES(?,?,?,?)`,
+        )
+        .bind(
+          workspaceId,
+          action.id,
+          day,
+          JSON.stringify({
+            action,
+            goal: data.goals.find((goal) => goal.id === action.goal_id) ?? null,
+            schedules: data.source.schedules.filter((schedule) => schedule.action_id === action.id),
+          }),
+        ),
+    );
+}
+
 async function mutate(
   db: D1Database,
   workspaceId: string,
@@ -1041,6 +1154,20 @@ async function mutate(
       const { week, mode, answers, revision } = operation;
       const today = localToday(operation.timezone);
       if (week > today) throw new WorkspaceRequestError("Эта неделя ещё не началась.", 400);
+      const existing = await readWeek(db, workspaceId, week);
+      const period =
+        existing ??
+        (operation.reflectionType === "weekly"
+          ? ({ reflection_type: "weekly", month_start: null } as const)
+          : reflectionPeriod(week));
+      if (
+        !existing &&
+        period.month_start &&
+        (await hasLegacyMonth(db, workspaceId, period.month_start))
+      )
+        throw new WorkspaceRequestError("Итоги этого месяца уже сохранены в истории.", 409);
+      const timezone = existing?.reflection_timezone ?? operation.timezone;
+      const monthToday = localToday(timezone);
       const values = [
         answers.real_result,
         answers.effective_actions,
@@ -1050,9 +1177,19 @@ async function mutate(
       ];
       let snapshot: string | null = null;
       if (mode === "complete") {
-        const data = await readWorkspace(db, workspaceId);
-        snapshot = JSON.stringify(weekFacts({ ...data.source, goals: data.goals }, week, today));
+        if (period.month_start) {
+          snapshot = JSON.stringify(
+            await readMonthlyFacts(db, workspaceId, period.month_start, monthToday),
+          );
+        } else {
+          const data = await readWorkspace(db, workspaceId);
+          snapshot = JSON.stringify(weekFacts({ ...data.source, goals: data.goals }, week, today));
+        }
       }
+      const finalizedAt =
+        mode === "complete" && (!period.month_start || monthToday > monthEnd(period.month_start))
+          ? now
+          : null;
       // Only the draft -> completed transition freezes results. Later edits change text only.
       const result =
         revision === 0 && mode !== "edit"
@@ -1060,8 +1197,8 @@ async function mutate(
               .prepare(
                 `INSERT INTO weekly_reflections
         (id,workspace_id,week_start,week_end,status,real_result,effective_actions,obstacles,system_change,next_experiment,
-        created_at,updated_at,completed_at,facts_snapshot_json)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id,week_start) DO NOTHING`,
+        created_at,updated_at,completed_at,facts_snapshot_json,reflection_type,month_start,reflection_timezone,facts_finalized_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id,week_start) DO NOTHING`,
               )
               .bind(
                 crypto.randomUUID(),
@@ -1074,12 +1211,17 @@ async function mutate(
                 now,
                 snapshot ? now : null,
                 snapshot,
+                period.reflection_type,
+                period.month_start,
+                timezone,
+                finalizedAt,
               )
               .run()
           : await db
               .prepare(
                 `UPDATE weekly_reflections SET real_result=?,effective_actions=?,obstacles=?,system_change=?,next_experiment=?,
-        updated_at=?,revision=revision+1,status=?,completed_at=COALESCE(completed_at,?),facts_snapshot_json=COALESCE(facts_snapshot_json,?)
+        updated_at=?,revision=revision+1,status=?,completed_at=COALESCE(completed_at,?),facts_snapshot_json=COALESCE(facts_snapshot_json,?),
+        facts_finalized_at=COALESCE(facts_finalized_at,?)
         WHERE workspace_id=? AND week_start=? AND revision=? AND status=?`,
               )
               .bind(
@@ -1088,6 +1230,7 @@ async function mutate(
                 mode === "draft" ? "draft" : "completed",
                 snapshot ? now : null,
                 snapshot,
+                finalizedAt,
                 workspaceId,
                 week,
                 revision,
@@ -1111,6 +1254,7 @@ async function mutate(
         operation.week,
         localToday(operation.timezone),
         operation.changes,
+        operation.effectiveFrom,
       );
     }
     case "deleteArchivedGoal": {
@@ -1160,19 +1304,32 @@ async function mutate(
       return null;
     case "setGoalStatus":
       await assertOwned(db, "goals", "id", operation.goalId, workspaceId);
-      await db
-        .prepare(
-          "UPDATE goals SET status = ?, completed_at = ?, archived_at = ?, closed_on = ? WHERE id = ? AND workspace_id = ?",
-        )
-        .bind(
-          operation.status,
-          operation.status === "completed" ? now : null,
-          operation.status === "active" ? null : now,
-          operation.status === "active" ? null : operation.closedOn,
-          operation.goalId,
-          workspaceId,
-        )
-        .run();
+      {
+        const data = await readWorkspace(db, workspaceId);
+        await db.batch([
+          ...historicalActionStatements(
+            db,
+            workspaceId,
+            data,
+            operation.closedOn,
+            new Set(
+              data.source.actions.filter((a) => a.goal_id === operation.goalId).map((a) => a.id),
+            ),
+          ),
+          db
+            .prepare(
+              "UPDATE goals SET status = ?, completed_at = ?, archived_at = ?, closed_on = ? WHERE id = ? AND workspace_id = ?",
+            )
+            .bind(
+              operation.status,
+              operation.status === "completed" ? now : null,
+              operation.status === "active" ? null : now,
+              operation.status === "active" ? null : operation.closedOn,
+              operation.goalId,
+              workspaceId,
+            ),
+        ]);
+      }
       return null;
     case "createAction": {
       const draft = operation.draft;
@@ -1369,7 +1526,15 @@ async function mutate(
       if ([...requestedScheduleIds].some((itemId) => !scheduleIds.has(itemId)))
         throw new WorkspaceRequestError("Расписание не принадлежит действию.", 400);
 
+      const previousData = await readWorkspace(db, workspaceId);
       const statements: D1PreparedStatement[] = [
+        ...historicalActionStatements(
+          db,
+          workspaceId,
+          previousData,
+          localToday(operation.timezone ?? "UTC"),
+          new Set([operation.actionId]),
+        ),
         db
           .prepare(
             "UPDATE actions SET goal_id = ?, name = ?, description = ?, duration_seconds = ?, why_important = ?, start_date = ?, end_date = ?, reminder_enabled = ?, reminder_time = ? WHERE id = ? AND workspace_id = ?",
@@ -1495,9 +1660,7 @@ async function mutate(
           if (schedule.repeat_type === "weekly") {
             if (scheduleRows.results.some((row) => row.id === schedule.id && row.versioned)) {
               const day = localToday(operation.timezone ?? "UTC");
-              const current = (await readWorkspace(db, workspaceId)).source.schedules.find(
-                (s) => s.id === schedule.id,
-              );
+              const current = previousData.source.schedules.find((s) => s.id === schedule.id);
               if (!current) throw new WorkspaceRequestError("Расписание не найдено.", 404);
               const active = scheduleOn(current, day);
               if (
@@ -1597,7 +1760,16 @@ async function mutate(
     }
     case "updateAction":
       await assertOwned(db, "actions", "id", operation.actionId, workspaceId);
-      await updateStatement(db, "actions", operation.actionId, workspaceId, operation.patch).run();
+      await db.batch([
+        ...historicalActionStatements(
+          db,
+          workspaceId,
+          await readWorkspace(db, workspaceId),
+          localToday(operation.timezone ?? "UTC"),
+          new Set([operation.actionId]),
+        ),
+        updateStatement(db, "actions", operation.actionId, workspaceId, operation.patch),
+      ]);
       return null;
     case "addRitualItem":
       await assertOwned(db, "actions", "id", operation.actionId, workspaceId);
@@ -1647,13 +1819,20 @@ async function mutate(
     }
     case "updateSchedule":
       await assertOwned(db, "schedules", "id", operation.scheduleId, workspaceId);
-      await updateStatement(
-        db,
-        "schedules",
-        operation.scheduleId,
-        workspaceId,
-        operation.patch,
-      ).run();
+      {
+        const data = await readWorkspace(db, workspaceId);
+        const schedule = data.source.schedules.find((s) => s.id === operation.scheduleId);
+        await db.batch([
+          ...historicalActionStatements(
+            db,
+            workspaceId,
+            data,
+            localToday(operation.timezone ?? "UTC"),
+            new Set(schedule ? [schedule.action_id] : []),
+          ),
+          updateStatement(db, "schedules", operation.scheduleId, workspaceId, operation.patch),
+        ]);
+      }
       return null;
     case "rescheduleOccurrence": {
       const occurrence = await editableOccurrence(
@@ -1855,6 +2034,7 @@ export async function handleWorkspaceApi(request: Request, db: D1Database): Prom
     const workspace = await resolveWorkspace(db, request, seedDate);
     const legacy = parsed.type === "bootstrap" ? parsed.legacy : undefined;
     await initializeWorkspace(db, workspace, seedDate, legacy);
+    await finalizeMonthlyReflections(db, workspace.id);
 
     if (parsed.type === "bootstrap") {
       const data = await readWorkspace(db, workspace.id);
@@ -1866,16 +2046,39 @@ export async function handleWorkspaceApi(request: Request, db: D1Database): Prom
       const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(workspace.id));
       const drafts = await db
         .prepare(
-          "SELECT week_start FROM weekly_reflections WHERE workspace_id=? AND status='draft' AND week_start<>? ORDER BY week_start DESC",
+          "SELECT week_start,reflection_type,month_start FROM weekly_reflections WHERE workspace_id=? AND status='draft' AND week_start<>? ORDER BY week_start DESC",
         )
         .bind(workspace.id, parsed.week)
-        .all<{ week_start: string }>();
+        .all<{
+          week_start: string;
+          reflection_type: "weekly" | "monthly";
+          month_start: string | null;
+        }>();
+      const entry = await readWeek(db, workspace.id, parsed.week);
+      const period = entry ?? reflectionPeriod(parsed.week);
+      const legacyMonth =
+        !entry && period.month_start && (await hasLegacyMonth(db, workspace.id, period.month_start))
+          ? period.month_start
+          : null;
+      const today = localToday(entry?.reflection_timezone ?? parsed.timezone ?? "UTC");
+      const provisional = Boolean(period.month_start && today <= monthEnd(period.month_start));
+      const liveFacts =
+        !legacyMonth &&
+        period.month_start &&
+        (!entry || entry.status === "draft" || !entry.facts_finalized_at)
+          ? await readMonthlyFacts(db, workspace.id, period.month_start, today)
+          : null;
       return json(
         {
           data: {
             scope: Array.from(new Uint8Array(digest)).join("-"),
-            entry: await readWeek(db, workspace.id, parsed.week),
-            drafts: drafts.results.map((r) => r.week_start),
+            entry,
+            drafts: drafts.results.map((row) => row.week_start),
+            draftPeriods: drafts.results,
+            period: { reflection_type: period.reflection_type, month_start: period.month_start },
+            monthlyFacts: liveFacts,
+            provisional,
+            legacyMonth,
           },
         },
         200,
@@ -1886,10 +2089,10 @@ export async function handleWorkspaceApi(request: Request, db: D1Database): Prom
       const rows = await db
         .prepare(
           `
-       SELECT week_start period, 'week' kind, substr(real_result,1,250) preview, week_end ending
+       SELECT week_start period, CASE reflection_type WHEN 'monthly' THEN 'monthly' ELSE 'week' END kind, substr(real_result,1,250) preview, week_end ending, month_start
        FROM weekly_reflections WHERE workspace_id=? AND status='completed'
        UNION ALL
-       SELECT month, 'month', substr(real_result,1,250), date(month,'+1 month','-1 day')
+       SELECT month, 'month', substr(real_result,1,250), date(month,'+1 month','-1 day'), month
        FROM reflections WHERE workspace_id=? ORDER BY ending DESC,kind DESC LIMIT 11 OFFSET ?
       `,
         )
