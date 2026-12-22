@@ -89,7 +89,12 @@ function TimelineQuestion({
   const [active, setActive] = useState(false);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const filled = Boolean(value.trim());
-  const { measure, long } = useThreeLineOverflow(value);
+  const placeholder =
+    active && index === 4 && !value
+      ? "Опиши, что именно ты попробуешь и как поймёшь, что это сработало…"
+      : "Твой ответ…";
+  const measuredText = value || (active && index === 4 ? placeholder : "");
+  const { measure, long } = useThreeLineOverflow(measuredText);
   const editable = !!onChange;
   const showInput = editable && (active || !filled);
   const focusAnswer = () => {
@@ -102,14 +107,14 @@ function TimelineQuestion({
     if (!node) return;
     const resize = () => {
       node.style.height = "auto";
-      node.style.height = `${node.scrollHeight}px`;
+      node.style.height = `${Math.max(node.scrollHeight, measure.current?.scrollHeight ?? 0)}px`;
     };
     resize();
     // Observe the width of the measurement element, not the textarea height.
     const observer = new ResizeObserver(resize);
     if (measure.current) observer.observe(measure.current);
     return () => observer.disconnect();
-  }, [showInput, value, measure]);
+  }, [showInput, value, placeholder, measure]);
   return (
     <li className="reflection-timeline-row">
       <div className="reflection-timeline-rail" aria-hidden="true">
@@ -117,9 +122,9 @@ function TimelineQuestion({
           className={cn(
             "reflection-timeline-marker",
             active
-              ? "bg-secondary text-primary"
+              ? "bg-primary text-primary-foreground"
               : filled
-                ? "bg-[color-mix(in_srgb,var(--success)_12%,white)] text-[var(--success)]"
+                ? "bg-occurrence-completed text-foreground"
                 : "bg-muted text-muted-foreground",
           )}
         >
@@ -128,12 +133,12 @@ function TimelineQuestion({
       </div>
       <div
         className={cn(
-          "min-w-0 rounded-[20px] border bg-card p-4",
+          "min-w-0 rounded-[16px] border bg-card p-4",
           active
             ? "border-primary/60"
             : filled
               ? "border-transparent"
-              : "border-dashed border-border",
+              : "border-dashed border-[#BFC3D2]",
         )}
       >
         <div className="flex items-start justify-between gap-1">
@@ -155,7 +160,7 @@ function TimelineQuestion({
               {question.question}
             </label>
           )}
-          {long && !active && (
+          {long && filled && !active && (
             <ExpandAnswerButton
               expanded={expanded}
               onClick={() => setExpanded((v) => !v)}
@@ -165,16 +170,15 @@ function TimelineQuestion({
           )}
         </div>
         <div className="relative mt-2 min-w-0">
-          <AnswerMeasure measure={measure}>{value}</AnswerMeasure>
+          <AnswerMeasure measure={measure}>{measuredText}</AnswerMeasure>
           {showInput ? (
             <textarea
               ref={textarea}
               id={id}
               aria-labelledby={`${id}-question`}
-              aria-describedby={question.hint ? `${id}-hint` : undefined}
               rows={1}
               maxLength={20000}
-              placeholder="Твой ответ…"
+              placeholder={placeholder}
               value={value}
               onChange={(e) => onChange?.(e.target.value)}
               onFocus={() => setActive(true)}
@@ -201,11 +205,6 @@ function TimelineQuestion({
             </AnswerText>
           )}
         </div>
-        {question.hint && (
-          <p id={`${id}-hint`} className="mt-2 text-sm leading-relaxed text-muted-foreground">
-            {question.hint}
-          </p>
-        )}
       </div>
     </li>
   );

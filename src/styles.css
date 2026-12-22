@@ -137,7 +137,7 @@
   --border: #e1e3ef;
   --input: #dfe2ee;
   --ring: #725cff;
-  --success: #2f9c73;
+  --success: #94ae3c;
 
   /* Светлый текст-пример в незаполненных полях */
   --hint: #75798c;
@@ -605,7 +605,7 @@
   width: 1px;
   left: 50%;
   transform: translateX(-50%);
-  background: var(--border);
+  background: #bfc3d2;
 }
 
 .reflection-timeline-rail::before {

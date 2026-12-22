@@ -61,32 +61,32 @@ export function ExperimentContext({ experiment }: { experiment: PreviousExperime
     : text;
   const { measure, long } = useThreeLineOverflow(content);
   return (
-    <Card padding="md" className="rounded-[20px] shadow-none">
-      <div className="border-l-2 border-primary/55 pl-3">
-        <div className="flex items-start justify-between gap-1">
-          <h2 className="min-w-0 text-[16px] font-semibold leading-snug">
-            Что ты хотел/а попробовать
-          </h2>
-          {long && (
-            <ExpandAnswerButton
-              expanded={expanded}
-              onClick={() => setExpanded(!expanded)}
-              controls={id}
-              label="предыдущие намерения"
-            />
-          )}
-        </div>
-        <p className="mt-1 text-sm text-muted-foreground">
-          {periodLabel(experiment.period, experiment)}
-        </p>
-        <div className="relative mt-2">
+    <section className="pl-3.5">
+      <div className="flex items-start justify-between gap-1">
+        <h2 className="min-w-0 text-[16px] font-semibold leading-snug">
+          Что ты хотел/а попробовать
+        </h2>
+        {long && (
+          <ExpandAnswerButton
+            expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+            controls={id}
+            label="предыдущие намерения"
+          />
+        )}
+      </div>
+      <p className="mt-1 text-sm text-muted-foreground">
+        {periodLabel(experiment.period, experiment)}
+      </p>
+      <div className="-ml-3.5 mt-2 border-l-2 border-primary pl-3">
+        <div className="relative">
           <AnswerMeasure measure={measure}>{content}</AnswerMeasure>
           <AnswerText id={id} expanded={expanded || !long}>
             {content}
           </AnswerText>
         </div>
       </div>
-    </Card>
+    </section>
   );
 }
 
@@ -121,9 +121,9 @@ export function WeekResults({
           </p>
         )}
         {facts.length ? (
-          <Card className="rounded-[20px] divide-y divide-border/60 px-4 shadow-none">
+          <Card className="rounded-[20px] px-4 shadow-none">
             {facts.map((f) => (
-              <div key={f.id} className="py-3">
+              <div key={f.id} className="py-[9px]">
                 <div className="flex items-baseline justify-between gap-3">
                   <span className="min-w-0 break-words font-medium">{f.name}</span>
                   <span
@@ -141,18 +141,12 @@ export function WeekResults({
                     }}
                   />
                 </div>
-                {f.skipped > 0 && (
-                  <p className="mt-1 text-xs text-muted-foreground">Пропущено {f.skipped}</p>
-                )}
               </div>
             ))}
           </Card>
         ) : (
           <p className="text-muted-foreground">За эти дни пока нет действий.</p>
         )}
-        <p className="text-sm text-muted-foreground">
-          Это только факты, без оценок. Выводы делаешь ты.
-        </p>
       </div>
     </Section>
   );

@@ -1,5 +1,5 @@
 import { Button } from "@/components/ui/button";
-import { Check, JournalPage, NavArrowLeft } from "@/components/ui/icons";
+import { CalendarBlank, Check, NavArrowLeft } from "@/components/ui/icons";
 import { PageHeading } from "@/components/ui/layout";
 
 export function ReflectionHeader({
@@ -28,10 +28,10 @@ export function ReflectionHeader({
           </p>
         )}
       </div>
-      <div className="mt-7">
+      <div className="mt-11">
         <PageHeading title={title} />
         <p className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
-          <JournalPage className="size-5 text-primary" aria-hidden />
+          <CalendarBlank weight="regular" className="size-5 text-primary" aria-hidden />
           {period}
         </p>
       </div>

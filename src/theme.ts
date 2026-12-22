@@ -37,7 +37,7 @@ export const semantic = {
   muted: "#ECEEF7",
   mutedForeground: "#666A7D",
   hint: "#75798C",
-  success: "#2F9C73",
+  success: "#94AE3C",
   occurrenceCompleted: "#C8EA54",
   destructive: "#D55361",
 } as const;
