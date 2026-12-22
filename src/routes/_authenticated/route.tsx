@@ -1,4 +1,4 @@
-import { createFileRoute, Outlet } from "@tanstack/react-router";
+import { createFileRoute, Outlet, useRouterState } from "@tanstack/react-router";
 import { BottomNav } from "@/components/BottomNav";
 
 export const Route = createFileRoute("/_authenticated")({
@@ -8,10 +8,15 @@ export const Route = createFileRoute("/_authenticated")({
 });
 
 function AuthenticatedLayout() {
+  const hideNav = useRouterState({
+    select: (state) =>
+      state.location.pathname === "/reflection" &&
+      (state.location.search.view === "write" || state.location.search.view === "edit"),
+  });
   return (
     <div className="min-h-full">
       <Outlet />
-      <BottomNav />
+      {!hideNav && <BottomNav />}
     </div>
   );
 }

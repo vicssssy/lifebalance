@@ -6,9 +6,10 @@ import { Card } from "@/components/ui/card";
 import { ArrowRight, NavArrowLeft, NavArrowRight, Plus, GearSix } from "@/components/ui/icons";
 import { PageHeading, Section } from "@/components/ui/layout";
 import { Diary, JournalHistory, reflectionGradient } from "@/components/reflection/JournalHistory";
-import { WeekEditor, WeekResults } from "@/components/reflection/WeekEditor";
+import { ExperimentContext, WeekEditor, WeekResults } from "@/components/reflection/WeekEditor";
 import { recoverDraft, hasWeeklyLocalDraft, fetchReflectionSettings } from "@/data/reflections";
 import { ReflectionSettingsPage } from "@/components/reflection/ReflectionSettings";
+import { ReflectionHeader } from "@/components/reflection/ReflectionHeader";
 import { WeekPlan } from "@/components/reflection/WeekPlan";
 import { readJournal } from "@/cloud/client";
 import {
@@ -60,8 +61,15 @@ export const Route = createFileRoute("/_authenticated/reflection")({
 });
 
 function ReflectionScreen() {
+  const { view } = Route.useSearch();
+  const focused = view === "write" || view === "edit";
   return (
-    <div className="reflection-scroll-region" data-scroll-restoration-id="reflection">
+    <div
+      className={
+        focused ? "reflection-scroll-region reflection-focus-region" : "reflection-scroll-region"
+      }
+      data-scroll-restoration-id="reflection"
+    >
       <ReflectionContent />
     </div>
   );
@@ -158,7 +166,15 @@ function ReflectionContent() {
     return (
       <AppScreen
         title="Итоги месяца"
-        header={header("Итоги месяца", formatMonthTitle(fromDateKey(search.month)))}
+        header={
+          <ReflectionHeader
+            title="Итоги месяца"
+            period={formatMonthTitle(fromDateKey(search.month))}
+            back={home}
+            status="Сохранено"
+            saved
+          />
+        }
       >
         {old ? (
           <Diary monthly entry={old} />
@@ -173,7 +189,18 @@ function ReflectionContent() {
   if (data.legacyMonth && view) {
     const old = monthly.data?.find((r) => r.month === data.legacyMonth);
     return (
-      <AppScreen title="Итоги месяца" header={header("Итоги месяца", label)}>
+      <AppScreen
+        title="Итоги месяца"
+        header={
+          <ReflectionHeader
+            title="Итоги месяца"
+            period={label}
+            back={home}
+            status="Сохранено"
+            saved
+          />
+        }
+      >
         {old ? (
           <Diary monthly entry={old} />
         ) : monthly.isPending ? (
@@ -186,18 +213,14 @@ function ReflectionContent() {
   }
   if ((view === "write" && !done) || (view === "edit" && done)) {
     return (
-      <AppScreen
-        title={reviewTitle}
-        header={header(reviewTitle, label, done ? () => show("entry", true) : home)}
-      >
-        <WeekEditor
-          key={week + view}
-          week={week}
-          today={today}
-          data={data}
-          onSaved={() => show(done ? "entry" : "saved", true)}
-        />
-      </AppScreen>
+      <WeekEditor
+        key={week + view}
+        week={week}
+        today={today}
+        data={data}
+        onBack={done ? () => show("entry", true) : home}
+        onSaved={() => show(done ? "entry" : "saved", true)}
+      />
     );
   }
   if (view === "saved" && done)
@@ -241,14 +264,29 @@ function ReflectionContent() {
   if (view && done)
     return (
       <AppScreen
-        title={isMonthly ? "Итоги месяца" : "Моя рефлексия"}
-        header={header(isMonthly ? "Итоги месяца" : "Моя рефлексия", label)}
+        title={reviewTitle}
+        header={
+          <ReflectionHeader
+            title={reviewTitle}
+            period={label}
+            back={home}
+            status="Сохранено"
+            saved
+          />
+        }
       >
         <div className="space-y-7">
           <WeekResults
+            type={data.period.reflection_type}
             facts={data.monthlyFacts ?? entry.facts ?? []}
             provisional={data.provisional}
           />
+          {data.previousExperiment && (
+            <ExperimentContext
+              key={data.previousExperiment.period}
+              experiment={data.previousExperiment}
+            />
+          )}
           <Diary entry={entry} type={data.period.reflection_type} />
           <Button variant="outline" size="lg" onClick={() => show("edit")}>
             Редактировать запись
