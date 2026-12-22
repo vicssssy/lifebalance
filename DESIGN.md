@@ -11,7 +11,7 @@ colors:
   foreground: "#171827"
   muted: "#666A7D"
   border: "#E1E3EF"
-  success: "#2F9C73"
+  success: "#94AE3C"
   occurrence-completed: "#C8EA54"
   danger: "#D55361"
 typography:

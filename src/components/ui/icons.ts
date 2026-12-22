@@ -11,6 +11,7 @@ export {
   ArrowUUpLeft as Undo,
   ArrowsClockwise as RefreshDouble,
   Calendar,
+  CalendarBlank,
   CalendarPlus,
   CaretDown as NavArrowDown,
   CaretLeft as NavArrowLeft,
