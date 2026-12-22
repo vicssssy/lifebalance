@@ -5,9 +5,11 @@ import { writeWeek, backupKey, recoverDraft } from "@/data/reflections";
 import { REFLECTION_QUESTIONS } from "@/domain/constants";
 import {
   reflectionQuestions,
+  periodLabel,
   weekFacts,
   type Answers,
   type JournalWeek,
+  type PreviousExperiment,
   type WeekFact,
 } from "@/domain/reflection";
 import { usePlannerSource } from "@/hooks/useAppData";
@@ -15,6 +17,45 @@ import { Section } from "@/components/ui/layout";
 import { PrimaryButton } from "@/components/fields";
 import { Textarea } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { reflectionGradient } from "./JournalHistory";
+
+function ExperimentContext({ experiment }: { experiment: PreviousExperiment }) {
+  const [expanded, setExpanded] = useState(false);
+  const long =
+    experiment.next_experiment.length > 240 || experiment.next_experiment.split("\n").length > 4;
+  return (
+    <Card
+      padding="md"
+      className="border border-border"
+      style={{ backgroundImage: reflectionGradient }}
+    >
+      <h2 className="text-[17px] font-semibold tracking-[-0.02em]">Твой предыдущий эксперимент</h2>
+      <p className="mt-1 text-sm text-muted-foreground">
+        {periodLabel(experiment.period, experiment)}
+      </p>
+      <p
+        className={`mt-3 whitespace-pre-wrap break-words font-medium leading-relaxed ${long && !expanded ? "line-clamp-4" : ""}`}
+      >
+        {experiment.next_experiment}
+      </p>
+      {long && (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="-ml-3"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? "Свернуть" : "Показать полностью"}
+        </Button>
+      )}
+      <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
+        Вспомни, что получилось, отвечая на вопросы ниже.
+      </p>
+    </Card>
+  );
+}
 
 export function WeekResults({
   facts,
@@ -184,6 +225,12 @@ export function WeekEditor({
         <WeekResults
           facts={data.monthlyFacts ?? entry?.facts ?? weekFacts(source, week, today)}
           provisional={data.provisional}
+        />
+      )}
+      {data.previousExperiment && (
+        <ExperimentContext
+          key={data.previousExperiment.period}
+          experiment={data.previousExperiment}
         />
       )}
       <Section title={monthly ? "Вопросы месяца" : "Вопросы недели"}>

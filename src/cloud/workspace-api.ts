@@ -13,7 +13,7 @@ import {
 } from "@/domain/reflection";
 import { readReflectionContext } from "./reflection-settings";
 import { scheduleOn } from "@/domain/schedule";
-import type { WeeklyReflection, PlanChange } from "@/domain/reflection";
+import type { WeeklyReflection, PlanChange, PreviousExperiment } from "@/domain/reflection";
 import { deleteArchivedGoalData } from "./delete-archived-goal";
 import type { CloudWorkspacePayload, LegacyWorkspaceSnapshot } from "./types";
 import { occurrencesForDate, type PlannerRecords } from "@/domain/occurrences";
@@ -1078,6 +1078,32 @@ async function readWeek(db: D1Database, workspaceId: string, week: string) {
       ? (JSON.parse(facts_snapshot_json) as WeeklyReflection["facts"])
       : null,
   };
+}
+
+async function readPreviousExperiment(
+  db: D1Database,
+  workspaceId: string,
+  week: string,
+  plannedDate: string,
+): Promise<PreviousExperiment | null> {
+  // Choose the latest completed earlier cycle before inspecting its answer.
+  // A blank answer must not revive an older, potentially obsolete experiment.
+  const previous = await db
+    .prepare(
+      `SELECT period,reflection_type,month_start,next_experiment FROM (
+        SELECT week_start period,reflection_type,month_start,next_experiment,
+          coalesce(planned_date,week_end) ending
+        FROM weekly_reflections WHERE workspace_id=? AND status='completed' AND week_start<?
+          AND coalesce(planned_date,week_end)<?
+        UNION ALL
+        SELECT month,'monthly',month,next_experiment,date(month,'+1 month','-1 day')
+        FROM reflections WHERE workspace_id=? AND date(month,'+1 month','-1 day')<?
+      ) ORDER BY ending DESC,period DESC LIMIT 1`,
+    )
+    .bind(workspaceId, week, plannedDate, workspaceId, plannedDate)
+    .first<Omit<PreviousExperiment, "next_experiment"> & { next_experiment: string | null }>();
+  const experiment = previous?.next_experiment?.trim();
+  return previous && experiment ? { ...previous, next_experiment: experiment } : null;
 }
 
 async function hasLegacyMonth(db: D1Database, workspaceId: string, month: string) {
@@ -2191,6 +2217,12 @@ export async function handleWorkspaceApi(request: Request, db: D1Database): Prom
         parsed.week,
       );
       const period = entry ?? cycle;
+      const previousExperiment = await readPreviousExperiment(
+        db,
+        workspace.id,
+        parsed.week,
+        cycle.planned_date,
+      );
       const legacyMonth =
         !entry && period.month_start && (await hasLegacyMonth(db, workspace.id, period.month_start))
           ? period.month_start
@@ -2214,6 +2246,7 @@ export async function handleWorkspaceApi(request: Request, db: D1Database): Prom
             monthlyFacts: liveFacts,
             provisional,
             legacyMonth,
+            previousExperiment,
           },
         },
         200,

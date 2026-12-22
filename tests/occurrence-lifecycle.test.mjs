@@ -828,6 +828,61 @@ test(
   },
 );
 
+test(
+  "Reflection: previous experiment follows completed cycles, including monthly and legacy entries",
+  { skip: !!process.env.LIFEBALANCE_TEST_URL },
+  async (t) => {
+    simulatedNow = "2027-02-15T12:00:00Z";
+    t.after(() => {
+      simulatedNow = undefined;
+    });
+    const { request, mutate, db } = await workspace(t);
+    const previous = async (week) =>
+      (await request({ type: "week", week })).data.previousExperiment;
+    const write = (week, mode, text, revision = 0) =>
+      mutate(weekWrite(week, mode, revision, { ...answers, next_experiment: text }));
+    assert.equal(await previous("2026-12-07"), null);
+    await mutate({
+      type: "saveReflection",
+      month: "2026-11-01",
+      answers: { next_experiment: "Ноябрьский эксперимент" },
+    });
+    assert.deepEqual(await previous("2026-12-07"), {
+      period: "2026-11-01",
+      reflection_type: "monthly",
+      month_start: "2026-11-01",
+      next_experiment: "Ноябрьский эксперимент",
+    });
+    await write("2026-12-07", "complete", "Утренняя тренировка");
+    await write("2026-12-14", "draft", "Незавершённый черновик");
+    await write("2026-12-21", "complete", "Эксперимент месяца");
+    assert.deepEqual(await previous("2026-12-21"), {
+      period: "2026-12-07",
+      reflection_type: "weekly",
+      month_start: null,
+      next_experiment: "Утренняя тренировка",
+    });
+    assert.deepEqual(await previous("2026-12-28"), {
+      period: "2026-12-21",
+      reflection_type: "monthly",
+      month_start: "2026-12-01",
+      next_experiment: "Эксперимент месяца",
+    });
+    await write("2026-12-07", "edit", "Исправленный эксперимент", 1);
+    assert.equal((await previous("2026-12-14")).next_experiment, "Исправленный эксперимент");
+    await write("2026-12-28", "complete", "   ");
+    assert.equal(await previous("2027-01-04"), null);
+    const other = await handleWorkspaceApi(
+      new Request("http://localhost/api/workspace", {
+        method: "POST",
+        body: JSON.stringify({ type: "week", week: "2026-12-28" }),
+      }),
+      db,
+    );
+    assert.equal((await other.json()).data.previousExperiment, null);
+  },
+);
+
 test("Reflection: weekly snapshot keeps moved, completed and skipped results after Action and text edits", async (t) => {
   const { request, mutate, create, read } = await workspace(t);
   const { action, schedule } = await create("regular_action");
