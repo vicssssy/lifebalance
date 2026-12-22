@@ -1,10 +1,9 @@
-import { useEffect, useCallback, useRef, useState } from "react";
+import { useEffect, useCallback, useId, useRef, useState } from "react";
 import { useBlocker } from "@tanstack/react-router";
 import { useQueryClient } from "@tanstack/react-query";
 import { writeWeek, backupKey, recoverDraft } from "@/data/reflections";
 import { REFLECTION_QUESTIONS } from "@/domain/constants";
 import {
-  reflectionQuestions,
   periodLabel,
   weekFacts,
   type Answers,
@@ -13,46 +12,80 @@ import {
   type WeekFact,
 } from "@/domain/reflection";
 import { usePlannerSource } from "@/hooks/useAppData";
-import { Section } from "@/components/ui/layout";
+import { PageContainer, Section } from "@/components/ui/layout";
 import { PrimaryButton } from "@/components/fields";
-import { Textarea } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { reflectionGradient } from "./JournalHistory";
+import { AppScreen } from "@/components/AppScreen";
+import { ReflectionHeader } from "./ReflectionHeader";
+import {
+  AnswerText,
+  AnswerMeasure,
+  ExpandAnswerButton,
+  ReflectionTimeline,
+} from "./ReflectionTimeline";
+import { useThreeLineOverflow } from "./useThreeLineOverflow";
+import type { ReflectionType } from "@/domain/reflection";
 
-function ExperimentContext({ experiment }: { experiment: PreviousExperiment }) {
+export function ExperimentContext({ experiment }: { experiment: PreviousExperiment }) {
   const [expanded, setExpanded] = useState(false);
-  const long =
-    experiment.next_experiment.length > 240 || experiment.next_experiment.split("\n").length > 4;
+  const id = useId();
+  const text = experiment.next_experiment;
+  // Preserve paragraphs and existing list punctuation. Only explicit list lines
+  // and separate single-line entries receive the small markers.
+  const lines = text.split("\n");
+  const list =
+    lines.filter((line) => line.trim()).length > 1 &&
+    (lines.every((line) => !line.trim() || /^\s*(?:[-–—•*]|\d+[.)])\s+/.test(line)) ||
+      !text.includes("\n\n"));
+  const content = list
+    ? lines.map((line, index) => {
+        const marker = line.match(/^\s*(?:[-–—•*]|\d+[.)])\s+/)?.[0];
+        return (
+          <span
+            key={index}
+            className={line.trim() && !marker ? "reflection-intention-line" : undefined}
+          >
+            {marker ? (
+              <>
+                <span className="text-primary">{marker}</span>
+                {line.slice(marker.length)}
+              </>
+            ) : (
+              line
+            )}
+            {index < lines.length - 1 ? "\n" : ""}
+          </span>
+        );
+      })
+    : text;
+  const { measure, long } = useThreeLineOverflow(content);
   return (
-    <Card
-      padding="md"
-      className="border border-border"
-      style={{ backgroundImage: reflectionGradient }}
-    >
-      <h2 className="text-[17px] font-semibold tracking-[-0.02em]">Твой предыдущий эксперимент</h2>
-      <p className="mt-1 text-sm text-muted-foreground">
-        {periodLabel(experiment.period, experiment)}
-      </p>
-      <p
-        className={`mt-3 whitespace-pre-wrap break-words font-medium leading-relaxed ${long && !expanded ? "line-clamp-4" : ""}`}
-      >
-        {experiment.next_experiment}
-      </p>
-      {long && (
-        <Button
-          variant="ghost"
-          size="sm"
-          className="-ml-3"
-          aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
-        >
-          {expanded ? "Свернуть" : "Показать полностью"}
-        </Button>
-      )}
-      <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
-        Вспомни, что получилось, отвечая на вопросы ниже.
-      </p>
+    <Card padding="md" className="rounded-[20px] shadow-none">
+      <div className="border-l-2 border-primary/55 pl-3">
+        <div className="flex items-start justify-between gap-1">
+          <h2 className="min-w-0 text-[16px] font-semibold leading-snug">
+            Что ты хотел/а попробовать
+          </h2>
+          {long && (
+            <ExpandAnswerButton
+              expanded={expanded}
+              onClick={() => setExpanded(!expanded)}
+              controls={id}
+              label="предыдущие намерения"
+            />
+          )}
+        </div>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {periodLabel(experiment.period, experiment)}
+        </p>
+        <div className="relative mt-2">
+          <AnswerMeasure measure={measure}>{content}</AnswerMeasure>
+          <AnswerText id={id} expanded={expanded || !long}>
+            {content}
+          </AnswerText>
+        </div>
+      </div>
     </Card>
   );
 }
@@ -60,35 +93,67 @@ function ExperimentContext({ experiment }: { experiment: PreviousExperiment }) {
 export function WeekResults({
   facts,
   provisional = false,
+  type,
 }: {
   facts: WeekFact[];
   provisional?: boolean;
+  type: ReflectionType;
 }) {
+  const [expanded, setExpanded] = useState(true);
+  const id = useId();
+  const title = type === "monthly" ? "Статистика месяца" : "Статистика недели";
   return (
-    <Section title="Твои результаты">
-      {provisional && (
+    <Section
+      title={title}
+      action={
+        <ExpandAnswerButton
+          expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+          controls={id}
+          label={title.toLowerCase()}
+        />
+      }
+    >
+      <div id={id} hidden={!expanded} className="space-y-3">
+        {provisional && (
+          <p className="text-sm text-muted-foreground">
+            Промежуточные итоги. Статистика обновится до конца месяца.
+          </p>
+        )}
+        {facts.length ? (
+          <Card className="rounded-[20px] divide-y divide-border/60 px-4 shadow-none">
+            {facts.map((f) => (
+              <div key={f.id} className="py-3">
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="min-w-0 break-words font-medium">{f.name}</span>
+                  <span
+                    className="shrink-0 text-sm tabular-nums text-muted-foreground"
+                    aria-label={`Выполнено ${f.completed} из ${f.planned}`}
+                  >
+                    {f.completed} / {f.planned}
+                  </span>
+                </div>
+                <div className="mt-2 h-1 overflow-hidden rounded-full bg-secondary" aria-hidden>
+                  <div
+                    className="h-full rounded-full bg-primary/70"
+                    style={{
+                      width: `${f.planned ? Math.min(100, (f.completed / f.planned) * 100) : 0}%`,
+                    }}
+                  />
+                </div>
+                {f.skipped > 0 && (
+                  <p className="mt-1 text-xs text-muted-foreground">Пропущено {f.skipped}</p>
+                )}
+              </div>
+            ))}
+          </Card>
+        ) : (
+          <p className="text-muted-foreground">За эти дни пока нет действий.</p>
+        )}
         <p className="text-sm text-muted-foreground">
-          Промежуточные итоги. Статистика обновится до конца месяца.
+          Это только факты, без оценок. Выводы делаешь ты.
         </p>
-      )}
-      {facts.length ? (
-        <Card className="divide-y divide-border/60 px-4">
-          {facts.map((f) => (
-            <div key={f.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
-              <span className="min-w-0 flex-1 basis-32 break-words font-medium">{f.name}</span>
-              <span className="text-sm tabular-nums">
-                Выполнено {f.completed} из {f.planned}
-                <span className="block text-muted-foreground">Пропущено {f.skipped}</span>
-              </span>
-            </div>
-          ))}
-        </Card>
-      ) : (
-        <p className="text-muted-foreground">За эти дни пока нет действий.</p>
-      )}
-      <p className="text-sm text-muted-foreground">
-        Это только факты, без оценок. Выводы делаешь ты.
-      </p>
+      </div>
     </Section>
   );
 }
@@ -98,11 +163,13 @@ export function WeekEditor({
   today,
   data,
   onSaved,
+  onBack,
 }: {
   week: string;
   today: string;
   data: JournalWeek;
   onSaved: () => void;
+  onBack: () => void;
 }) {
   const { source, isLoading } = usePlannerSource();
   const client = useQueryClient();
@@ -123,7 +190,9 @@ export function WeekEditor({
   const queue = useRef(Promise.resolve());
   const finished = useRef(false);
   const [saving, setSaving] = useState(false);
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState(
+    entry && !backup ? (editing ? "Сохранено" : "Черновик сохранён") : backup ? "Сохраняем…" : "",
+  );
   const [error, setError] = useState("");
 
   // Keep the last keystrokes across tab closes, even before the debounced request.
@@ -210,67 +279,107 @@ export function WeekEditor({
     },
   });
 
+  const [visualBounds, setVisualBounds] = useState<{ height: number; offsetTop: number }>();
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const update = () => {
+      setVisualBounds({ height: viewport.height, offsetTop: viewport.offsetTop });
+    };
+    update();
+    viewport.addEventListener("resize", update);
+    viewport.addEventListener("scroll", update);
+    return () => {
+      viewport.removeEventListener("resize", update);
+      viewport.removeEventListener("scroll", update);
+    };
+  }, []);
+
+  const status = saving
+    ? "Сохраняем…"
+    : error
+      ? "Не сохранено"
+      : message || (editing ? "Редактирование" : "Автосохранение");
+  const saved = !saving && !error && (message === "Черновик сохранён" || message === "Сохранено");
+  const title = monthly ? "Итоги месяца" : "Рефлексия недели";
   return (
-    <div className="space-y-8">
-      {!editing && (
-        <p className="leading-relaxed text-muted-foreground">
-          {monthly
-            ? "Посмотри на прошедший месяц, пойми, что действительно сработало, и определи, что хочешь изменить"
-            : "Посмотри на прошедшую неделю, пойми, что действительно сработало, и определи, какие изменения стоит внести на следующей неделе."}
-        </p>
-      )}
-      {isLoading && !editing && !monthly ? (
-        <p role="status">Загружаем результаты…</p>
-      ) : (
-        <WeekResults
-          facts={data.monthlyFacts ?? entry?.facts ?? weekFacts(source, week, today)}
-          provisional={data.provisional}
-        />
-      )}
-      {data.previousExperiment && (
-        <ExperimentContext
-          key={data.previousExperiment.period}
-          experiment={data.previousExperiment}
-        />
-      )}
-      <Section title={monthly ? "Вопросы месяца" : "Вопросы недели"}>
-        <fieldset disabled={saving} className="min-w-0 space-y-6">
-          {reflectionQuestions(data.period.reflection_type).map((q) => (
-            <label key={q.field} className="block space-y-2">
-              <span className="field-label block">{q.question}</span>
-              <Textarea
-                rows={4}
-                maxLength={20000}
-                placeholder="Твой ответ"
-                value={answers[q.field] ?? ""}
-                onChange={(event) => {
-                  const next = { ...answers, [q.field]: event.target.value };
+    <div
+      className="reflection-editor-shell"
+      style={
+        visualBounds
+          ? { height: visualBounds.height, transform: `translateY(${visualBounds.offsetTop}px)` }
+          : undefined
+      }
+    >
+      <div className="reflection-editor-scroll">
+        <AppScreen
+          title={title}
+          withNav={false}
+          header={
+            <ReflectionHeader
+              title={title}
+              period={periodLabel(week, data.period)}
+              back={onBack}
+              status={status}
+              saved={saved}
+            />
+          }
+        >
+          <div className="space-y-6">
+            {isLoading && !editing && !monthly ? (
+              <p role="status">Загружаем результаты…</p>
+            ) : (
+              <WeekResults
+                type={data.period.reflection_type}
+                facts={data.monthlyFacts ?? entry?.facts ?? weekFacts(source, week, today)}
+                provisional={data.provisional}
+              />
+            )}
+            {data.previousExperiment && (
+              <ExperimentContext
+                key={data.previousExperiment.period}
+                experiment={data.previousExperiment}
+              />
+            )}
+            <fieldset disabled={saving} className="min-w-0">
+              <ReflectionTimeline
+                answers={answers}
+                type={data.period.reflection_type}
+                onChange={(field, text) => {
+                  const next = { ...answers, [field]: text };
                   pending.current = next;
                   setError("");
                   if (!editing) {
                     protect(next);
                     setMessage("Сохраняем…");
+                  } else {
+                    setMessage("Есть изменения");
                   }
                   setAnswers(next);
                 }}
               />
-              {q.hint && <span className="block text-sm text-muted-foreground">{q.hint}</span>}
-            </label>
-          ))}
-        </fieldset>
-        <p role="status" className="text-sm text-muted-foreground">
-          {error || message}
-        </p>
-        <PrimaryButton
-          loading={saving}
-          onClick={() => {
-            setSaving(true);
-            void save(true);
-          }}
-        >
-          {editing ? "Сохранить изменения" : "Сохранить рефлексию"}
-        </PrimaryButton>
-      </Section>
+            </fieldset>
+          </div>
+        </AppScreen>
+      </div>
+      <footer className="reflection-editor-footer">
+        <PageContainer>
+          {error && (
+            <p role="alert" className="mb-2 text-sm text-destructive">
+              {error}
+            </p>
+          )}
+          <PrimaryButton
+            loading={saving}
+            onClick={() => {
+              setSaving(true);
+              void save(true);
+            }}
+          >
+            {editing ? "Сохранить изменения" : "Сохранить рефлексию"}
+          </PrimaryButton>
+        </PageContainer>
+      </footer>
     </div>
   );
 }

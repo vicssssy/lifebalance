@@ -6,7 +6,6 @@ import {
   weekLabel,
   type Answers,
   monthReviewTitle,
-  reflectionQuestions,
   type ReflectionType,
 } from "@/domain/reflection";
 import { addMonths, fromDateKey, formatMonthTitle, monthStartKey } from "@/domain/schedule";
@@ -15,6 +14,7 @@ import { Card, cardVariants } from "@/components/ui/card";
 import { Section } from "@/components/ui/layout";
 import { NavArrowLeft, NavArrowRight } from "@/components/ui/icons";
 import { cn } from "@/lib/utils";
+import { ReflectionTimeline } from "./ReflectionTimeline";
 
 export const reflectionGradient = "linear-gradient(135deg,var(--secondary),var(--card) 86%)";
 
@@ -144,17 +144,10 @@ export function Diary({
   type?: ReflectionType;
 }) {
   return (
-    <article className="space-y-6">
-      {reflectionQuestions(type).map(({ field, question }) => (
-        <section key={field}>
-          <h2 className="mb-2 text-sm font-semibold text-muted-foreground">
-            {monthly ? monthQuestions[field] : question}
-          </h2>
-          <p className="whitespace-pre-wrap break-words leading-relaxed">
-            {entry[field]?.trim() || "—"}
-          </p>
-        </section>
-      ))}
-    </article>
+    <ReflectionTimeline
+      answers={entry}
+      type={monthly ? "monthly" : type}
+      {...(monthly ? { legacyQuestions: monthQuestions } : {})}
+    />
   );
 }

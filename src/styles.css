@@ -527,3 +527,109 @@
 @utility animate-rise {
   animation: rise-in 320ms var(--ease-calm) both;
 }
+
+/* The journal editor reserves its save bar outside the scrollable content. */
+.reflection-focus-region {
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.reflection-editor-shell {
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.reflection-editor-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scroll-padding-block: 16px;
+}
+
+.reflection-journal-header {
+  position: relative;
+  isolation: isolate;
+  padding-bottom: 8px;
+}
+
+.reflection-journal-header::before {
+  position: absolute;
+  z-index: -1;
+  content: "";
+  pointer-events: none;
+  inset: -100px calc(-1 * var(--app-content-gutter)) -32px;
+  background: linear-gradient(180deg, var(--secondary), transparent);
+}
+
+.reflection-editor-footer {
+  flex-shrink: 0;
+  background: var(--background);
+  padding-block: 8px max(8px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border);
+}
+
+.reflection-timeline {
+  display: grid;
+  gap: 12px;
+}
+
+.reflection-timeline-row {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.reflection-timeline-rail {
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+
+.reflection-timeline-marker {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.reflection-timeline-rail::before,
+.reflection-timeline-rail::after {
+  content: "";
+  position: absolute;
+  width: 1px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--border);
+}
+
+.reflection-timeline-rail::before {
+  top: 0;
+  bottom: calc(50% + 21px);
+}
+
+.reflection-timeline-rail::after {
+  top: calc(50% + 21px);
+  bottom: -12px;
+}
+
+.reflection-timeline-row:first-child .reflection-timeline-rail::before,
+.reflection-timeline-row:last-child .reflection-timeline-rail::after {
+  display: none;
+}
+
+.reflection-answer-input {
+  field-sizing: fixed;
+  overflow: hidden;
+}
+
+.reflection-intention-line::before {
+  content: "•";
+  color: var(--primary);
+  margin-right: 0.35em;
+}
