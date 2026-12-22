@@ -61,32 +61,33 @@ export function ExperimentContext({ experiment }: { experiment: PreviousExperime
     : text;
   const { measure, long } = useThreeLineOverflow(content);
   return (
-    <section className="pl-3.5">
-      <div className="flex items-start justify-between gap-1">
-        <h2 className="min-w-0 text-[16px] font-semibold leading-snug">
-          Что ты хотел/а попробовать
-        </h2>
-        {long && (
+    <Section
+      title="Что ты хотел/а попробовать"
+      action={
+        long && (
           <ExpandAnswerButton
             expanded={expanded}
             onClick={() => setExpanded(!expanded)}
             controls={id}
             label="предыдущие намерения"
           />
-        )}
-      </div>
-      <p className="mt-1 text-sm text-muted-foreground">
-        {periodLabel(experiment.period, experiment)}
-      </p>
-      <div className="-ml-3.5 mt-2 border-l-2 border-primary pl-3">
-        <div className="relative">
-          <AnswerMeasure measure={measure}>{content}</AnswerMeasure>
-          <AnswerText id={id} expanded={expanded || !long}>
-            {content}
-          </AnswerText>
+        )
+      }
+    >
+      <div className="space-y-2">
+        <p className="text-sm text-muted-foreground">
+          {periodLabel(experiment.period, experiment)}
+        </p>
+        <div className="border-l-2 border-[#AB9BEA] pl-3">
+          <div className="relative">
+            <AnswerMeasure measure={measure}>{content}</AnswerMeasure>
+            <AnswerText id={id} expanded={expanded || !long}>
+              {content}
+            </AnswerText>
+          </div>
         </div>
       </div>
-    </section>
+    </Section>
   );
 }
 

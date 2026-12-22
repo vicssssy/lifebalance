@@ -605,7 +605,7 @@
   width: 1px;
   left: 50%;
   transform: translateX(-50%);
-  background: #bfc3d2;
+  background: var(--border);
 }
 
 .reflection-timeline-rail::before {

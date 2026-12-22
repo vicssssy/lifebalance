@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { flushSync } from "react-dom";
 import { useThreeLineOverflow } from "./useThreeLineOverflow";
 import { Button } from "@/components/ui/button";
+import { Section } from "@/components/ui/layout";
 import { NavArrowDown, NavArrowUp } from "@/components/ui/icons";
 import { cn } from "@/lib/utils";
 import { reflectionQuestions, type Answers, type ReflectionType } from "@/domain/reflection";
@@ -124,7 +125,7 @@ function TimelineQuestion({
             active
               ? "bg-primary text-primary-foreground"
               : filled
-                ? "bg-occurrence-completed text-foreground"
+                ? "bg-[#D1E88A] text-foreground"
                 : "bg-muted text-muted-foreground",
           )}
         >
@@ -138,7 +139,7 @@ function TimelineQuestion({
             ? "border-primary/60"
             : filled
               ? "border-transparent"
-              : "border-dashed border-[#BFC3D2]",
+              : "border-dashed border-border",
         )}
       >
         <div className="flex items-start justify-between gap-1">
@@ -222,23 +223,25 @@ export function ReflectionTimeline({
   onChange?: (field: keyof Answers, text: string) => void;
 }) {
   return (
-    <ol
-      className="reflection-timeline"
-      aria-label={type === "monthly" ? "Вопросы месяца" : "Вопросы недели"}
-    >
-      {reflectionQuestions(type).map((question, index) => (
-        <TimelineQuestion
-          key={question.field}
-          index={index}
-          question={
-            legacyQuestions
-              ? { ...question, question: legacyQuestions[question.field], hint: undefined }
-              : question
-          }
-          value={answers[question.field] ?? ""}
-          {...(onChange ? { onChange: (text: string) => onChange(question.field, text) } : {})}
-        />
-      ))}
-    </ol>
+    <Section title={type === "monthly" ? "Итоги месяца" : "Итоги недели"}>
+      <ol
+        className="reflection-timeline"
+        aria-label={type === "monthly" ? "Вопросы месяца" : "Вопросы недели"}
+      >
+        {reflectionQuestions(type).map((question, index) => (
+          <TimelineQuestion
+            key={question.field}
+            index={index}
+            question={
+              legacyQuestions
+                ? { ...question, question: legacyQuestions[question.field], hint: undefined }
+                : question
+            }
+            value={answers[question.field] ?? ""}
+            {...(onChange ? { onChange: (text: string) => onChange(question.field, text) } : {})}
+          />
+        ))}
+      </ol>
+    </Section>
   );
 }
