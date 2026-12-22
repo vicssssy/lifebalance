@@ -83,6 +83,10 @@ export type JournalPage = {
   }>;
   more: boolean;
 };
+export type JournalMonth = {
+  entries: JournalPage["entries"];
+  earliest_month: string | null;
+};
 export type PlanChange = {
   scheduleId: string;
   weekdays: number[];

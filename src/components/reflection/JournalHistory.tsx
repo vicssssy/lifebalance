@@ -1,35 +1,75 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useEffect } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { readJournal } from "@/cloud/client";
 import {
-  type JournalPage,
+  type JournalMonth,
   weekLabel,
   type Answers,
   monthReviewTitle,
   reflectionQuestions,
   type ReflectionType,
 } from "@/domain/reflection";
-import { fromDateKey, formatMonthTitle } from "@/domain/schedule";
+import { addMonths, fromDateKey, formatMonthTitle, monthStartKey } from "@/domain/schedule";
 import { Button } from "@/components/ui/button";
 import { Card, cardVariants } from "@/components/ui/card";
 import { Section } from "@/components/ui/layout";
-import { NavArrowRight } from "@/components/ui/icons";
+import { NavArrowLeft, NavArrowRight } from "@/components/ui/icons";
 import { cn } from "@/lib/utils";
 
+export const reflectionGradient = "linear-gradient(135deg,var(--secondary),var(--card) 86%)";
+
 export function JournalHistory({
+  month,
+  currentMonth,
+  onMonthChange,
   open,
 }: {
-  open: (kind: JournalPage["entries"][number]["kind"], period: string) => void;
+  month: string;
+  currentMonth: string;
+  onMonthChange: (month: string) => void;
+  open: (kind: JournalMonth["entries"][number]["kind"], period: string) => void;
 }) {
-  const history = useInfiniteQuery({
-    queryKey: ["journal", "history"],
-    initialPageParam: 0,
-    queryFn: ({ pageParam }) => readJournal<JournalPage>({ type: "history", offset: pageParam }),
-    getNextPageParam: (page, _pages, offset) =>
-      page.more ? offset + page.entries.length : undefined,
+  const history = useQuery({
+    queryKey: ["journal", "history", month],
+    queryFn: () => readJournal<JournalMonth>({ type: "history", month }),
   });
-  const entries = history.data?.pages.flatMap((p) => p.entries) ?? [];
+  const first = history.data?.earliest_month;
+  const earliest = first && first < currentMonth ? first : currentMonth;
+  useEffect(() => {
+    if (history.data && month < earliest) onMonthChange(earliest);
+  }, [history.data, month, earliest, onMonthChange]);
+  const entries = history.data?.entries ?? [];
+  const move = (delta: number) =>
+    onMonthChange(monthStartKey(addMonths(fromDateKey(month), delta)));
   return (
-    <Section title="История рефлексий">
+    <Section
+      title="История рефлексий"
+      action={
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            variant="outline"
+            size="icon"
+            aria-label="Предыдущий месяц"
+            disabled={!history.data || month <= earliest}
+            onClick={() => move(-1)}
+          >
+            <NavArrowLeft />
+          </Button>
+          <Button
+            variant="outline"
+            size="icon"
+            aria-label="Следующий месяц"
+            disabled={month >= currentMonth}
+            onClick={() => move(1)}
+          >
+            <NavArrowRight />
+          </Button>
+        </div>
+      }
+    >
+      <p className="text-sm font-semibold text-muted-foreground" aria-live="polite">
+        {formatMonthTitle(fromDateKey(month))}
+      </p>
       {entries.map(({ kind, period, preview, month_start, ending }) => {
         const monthly = kind !== "week";
         const end = fromDateKey(ending);
@@ -39,9 +79,14 @@ export function JournalHistory({
             key={kind + period}
             onClick={() => open(kind, period)}
             className={cn(
-              cardVariants({ interactive: true, padding: "md" }),
+              cardVariants({
+                interactive: true,
+                padding: "md",
+                variant: monthly ? "gradient" : "default",
+              }),
               "focus-ring flex w-full items-center gap-3 text-left sm:gap-4",
             )}
+            style={monthly ? { backgroundImage: reflectionGradient } : undefined}
           >
             <span className="flex size-14 shrink-0 flex-col items-center justify-center rounded-[18px] bg-secondary text-xs font-semibold text-primary">
               <span className="text-2xl leading-6 tabular-nums">{end.getDate()}</span>
@@ -75,23 +120,9 @@ export function JournalHistory({
         </Button>
       ) : !entries.length ? (
         <Card padding="lg">
-          <p className="font-medium">Здесь появится история твоих изменений.</p>
-          <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
-            Каждая завершённая рефлексия будет сохраняться, чтобы ты мог возвращаться к своим
-            выводам.
-          </p>
+          <p className="text-sm text-muted-foreground">В этом месяце пока нет рефлексий</p>
         </Card>
       ) : null}
-      {history.hasNextPage && (
-        <Button
-          variant="secondary"
-          size="lg"
-          loading={history.isFetchingNextPage}
-          onClick={() => void history.fetchNextPage()}
-        >
-          Показать ещё
-        </Button>
-      )}
     </Section>
   );
 }

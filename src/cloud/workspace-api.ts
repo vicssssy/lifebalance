@@ -441,7 +441,11 @@ const requestSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("history"),
-    offset: z.number().int().nonnegative(),
+    offset: z.number().int().nonnegative().optional(),
+    month: z
+      .string()
+      .regex(/^\d{4}-(?:0[1-9]|1[0-2])-01$/)
+      .optional(),
   }),
   z.object({ type: z.literal("bootstrap"), seedDate: dateKey, legacy: legacySchema.optional() }),
   z.object({ type: z.literal("mutate"), operation: operationSchema }),
@@ -2217,6 +2221,48 @@ export async function handleWorkspaceApi(request: Request, db: D1Database): Prom
       );
     }
     if (parsed.type === "history") {
+      if (parsed.month) {
+        // A cycle's stored period determines its history month. Legacy weekly
+        // records without a planned date retain their original Sunday boundary.
+        const monthOfWeek = `CASE reflection_type WHEN 'monthly' THEN month_start
+          ELSE substr(coalesce(planned_date,week_end),1,7)||'-01' END`;
+        const [rows, bounds] = await db.batch([
+          db
+            .prepare(
+              `
+            SELECT week_start period, CASE reflection_type WHEN 'monthly' THEN 'monthly' ELSE 'week' END kind,
+              substr(real_result,1,250) preview, coalesce(planned_date,week_end) ending, month_start
+            FROM weekly_reflections WHERE workspace_id=? AND status='completed' AND (${monthOfWeek})=?
+            UNION ALL
+            SELECT month, 'month', substr(real_result,1,250), date(month,'+1 month','-1 day'), month
+            FROM reflections WHERE workspace_id=? AND month=?
+            ORDER BY ending DESC,kind DESC,period DESC
+          `,
+            )
+            .bind(workspace.id, parsed.month, workspace.id, parsed.month),
+          db
+            .prepare(
+              `
+            SELECT min(history_month) earliest_month FROM (
+              SELECT min(${monthOfWeek}) history_month FROM weekly_reflections WHERE workspace_id=? AND status='completed'
+              UNION ALL SELECT min(month) FROM reflections WHERE workspace_id=?
+            )
+          `,
+            )
+            .bind(workspace.id, workspace.id),
+        ]);
+        const first = bounds?.results[0] as { earliest_month: string | null } | undefined;
+        return json(
+          {
+            data: {
+              entries: rows?.results ?? [],
+              earliest_month: first?.earliest_month ?? null,
+            },
+          },
+          200,
+          workspace.cookie,
+        );
+      }
       const rows = await db
         .prepare(
           `
@@ -2227,7 +2273,7 @@ export async function handleWorkspaceApi(request: Request, db: D1Database): Prom
        FROM reflections WHERE workspace_id=? ORDER BY ending DESC,kind DESC LIMIT 11 OFFSET ?
       `,
         )
-        .bind(workspace.id, workspace.id, parsed.offset)
+        .bind(workspace.id, workspace.id, parsed.offset ?? 0)
         .all();
       return json(
         { data: { entries: rows.results.slice(0, 10), more: rows.results.length > 10 } },

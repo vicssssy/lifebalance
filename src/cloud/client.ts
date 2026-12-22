@@ -44,6 +44,7 @@ export async function readJournal<T>(
   request:
     | { type: "week"; week: string; timezone?: string }
     | { type: "history"; offset: number }
+    | { type: "history"; month: string }
     | { type: "reflectionSettings"; timezone: string; endpoint?: string },
 ): Promise<T> {
   await initialize();
