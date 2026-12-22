@@ -41,6 +41,10 @@ export type ReflectionScheduleContext = {
   legacyMonths: string[];
   deviceEnabled?: boolean;
 };
+export type PreviousExperiment = ReflectionPeriod & {
+  period: string;
+  next_experiment: string;
+};
 export type JournalWeek = {
   scope: string;
   entry: WeeklyReflection | null;
@@ -50,6 +54,7 @@ export type JournalWeek = {
   monthlyFacts: WeekFact[] | null;
   provisional: boolean;
   legacyMonth: string | null;
+  previousExperiment: PreviousExperiment | null;
 };
 export type WeekFact = {
   id: string;
