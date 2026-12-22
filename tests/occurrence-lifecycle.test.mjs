@@ -766,6 +766,68 @@ test("Reflection: legacy months survive, older weeks can be filled later, paged 
   }
 });
 
+test(
+  "Reflection history loads one calendar month by stored cycle, including legacy records and gaps",
+  { skip: !!process.env.LIFEBALANCE_TEST_URL },
+  async (t) => {
+    simulatedNow = "2027-02-15T12:00:00Z";
+    t.after(() => {
+      simulatedNow = undefined;
+    });
+    const { request, mutate, db } = await workspace(t);
+    const history = async (month) => (await request({ type: "history", month })).data;
+    assert.deepEqual(await history("2027-02-01"), { entries: [], earliest_month: null });
+    await mutate({
+      type: "saveReflection",
+      month: "2026-10-01",
+      answers: { real_result: "Архив" },
+    });
+    // A week spanning November and December retains its original Sunday.
+    await mutate(weekWrite("2026-11-30", "complete"));
+    await mutate(weekWrite("2026-12-28", "complete"));
+    await mutate(weekWrite("2027-01-04", "complete"));
+    await mutate(weekWrite("2027-01-25", "complete"));
+    await mutate(weekWrite("2027-02-01", "draft"));
+    // Older records can lack planned_date, and custom weekdays can fall in a
+    // different calendar month than week_end.
+    await db
+      .prepare("UPDATE weekly_reflections SET planned_date=NULL WHERE week_start='2026-11-30'")
+      .run();
+    await db
+      .prepare(
+        "UPDATE weekly_reflections SET planned_date='2026-12-29' WHERE week_start='2026-12-28'",
+      )
+      .run();
+    const january = await history("2027-01-01");
+    assert.equal(january.earliest_month, "2026-10-01");
+    assert.deepEqual(
+      january.entries.map(({ period, kind }) => [period, kind]),
+      [
+        ["2027-01-25", "monthly"],
+        ["2027-01-04", "week"],
+      ],
+    );
+    const december = await history("2026-12-01");
+    assert.deepEqual(
+      december.entries.map((e) => e.period),
+      ["2026-12-28", "2026-11-30"],
+    );
+    assert.deepEqual((await history("2026-11-01")).entries, []);
+    assert.deepEqual((await history("2027-02-01")).entries, []);
+    assert.equal((await history("2026-10-01")).entries[0].kind, "month");
+    await mutate(
+      weekWrite("2026-12-28", "edit", 1, { ...answers, real_result: "Позднее исправление" }),
+    );
+    const updated = await history("2026-12-01");
+    assert.equal(updated.entries.length, december.entries.length);
+    assert.equal(
+      updated.entries.find((e) => e.period === "2026-12-28").preview,
+      "Позднее исправление",
+    );
+    await request({ type: "history", month: "2027-13-01" }, 400);
+  },
+);
+
 test("Reflection: weekly snapshot keeps moved, completed and skipped results after Action and text edits", async (t) => {
   const { request, mutate, create, read } = await workspace(t);
   const { action, schedule } = await create("regular_action");

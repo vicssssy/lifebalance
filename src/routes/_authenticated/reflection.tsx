@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ArrowRight, NavArrowLeft, NavArrowRight, Plus, GearSix } from "@/components/ui/icons";
 import { PageHeading, Section } from "@/components/ui/layout";
-import { Diary, JournalHistory } from "@/components/reflection/JournalHistory";
+import { Diary, JournalHistory, reflectionGradient } from "@/components/reflection/JournalHistory";
 import { WeekEditor, WeekResults } from "@/components/reflection/WeekEditor";
 import { recoverDraft, hasWeeklyLocalDraft, fetchReflectionSettings } from "@/data/reflections";
 import { ReflectionSettingsPage } from "@/components/reflection/ReflectionSettings";
@@ -25,7 +25,13 @@ import { fromDateKey, formatMonthTitle, todayKey, toDateKey } from "@/domain/sch
 import { useReflections } from "@/hooks/useAppData";
 
 type View = "write" | "entry" | "edit" | "saved" | "plan" | "month" | "settings";
-type Search = { week?: string; view?: View; month?: string };
+type Search = {
+  week?: string;
+  view?: View;
+  month?: string;
+  historyMonth?: string;
+  returnWeek?: string;
+};
 function validDate(value: unknown): value is string {
   return (
     typeof value === "string" &&
@@ -34,10 +40,12 @@ function validDate(value: unknown): value is string {
   );
 }
 export const Route = createFileRoute("/_authenticated/reflection")({
-  validateSearch: ({ week, month, view }): Search => {
+  validateSearch: ({ week, month, view, historyMonth, returnWeek }): Search => {
     const result: Search = {};
     if (validDate(week) && monday(week) === week) result.week = week;
     if (validDate(month)) result.month = month;
+    if (validDate(historyMonth) && historyMonth.endsWith("-01")) result.historyMonth = historyMonth;
+    if (validDate(returnWeek) && monday(returnWeek) === returnWeek) result.returnWeek = returnWeek;
     if (["write", "entry", "edit", "saved", "plan", "month", "settings"].includes(String(view)))
       result.view = view as View;
     return result;
@@ -73,6 +81,9 @@ function ReflectionContent() {
       ? currentReflectionWeek(preferences.data, today)
       : reviewWeek(today);
   const week = search.week && search.week <= today ? search.week : suggested;
+  const currentMonth = `${today.slice(0, 7)}-01`;
+  const historyMonth =
+    search.historyMonth && search.historyMonth <= currentMonth ? search.historyMonth : currentMonth;
   const query = useQuery({
     queryKey: ["journal", "week", week],
     enabled: Boolean(preferences.data) && search.view !== "settings",
@@ -86,9 +97,10 @@ function ReflectionContent() {
   });
   const monthly = useReflections();
   const go = (next: Search, replace = false) =>
-    void navigate({ search: next, replace, resetScroll: true });
-  const home = () => go({ week }, true);
-  const show = (view: View, replace = false) => go({ week, view }, replace);
+    void navigate({ search: { historyMonth, ...next }, replace, resetScroll: true });
+  const home = () => go({ week: search.returnWeek ?? week }, true);
+  const show = (view: View, replace = false) =>
+    go({ week, view, ...(search.returnWeek ? { returnWeek: search.returnWeek } : {}) }, replace);
   const rawData = query.data;
   if (search.view === "settings" && preferences.data)
     return <ReflectionSettingsPage context={preferences.data} onBack={() => go({}, true)} />;
@@ -289,7 +301,7 @@ function ReflectionContent() {
             variant="gradient"
             padding="lg"
             className="sm:p-6"
-            style={{ backgroundImage: "linear-gradient(135deg,var(--secondary),var(--card) 86%)" }}
+            style={{ backgroundImage: reflectionGradient }}
           >
             <p className="text-sm font-semibold tracking-wide text-primary">{label}</p>
             <h2 className="mb-2 mt-4 text-[22px] font-semibold leading-tight tracking-tight">
@@ -367,11 +379,20 @@ function ReflectionContent() {
           </Section>
         )}
         <JournalHistory
+          month={historyMonth}
+          currentMonth={currentMonth}
+          onMonthChange={(month) =>
+            void navigate({
+              search: { ...search, historyMonth: month },
+              replace: true,
+              resetScroll: false,
+            })
+          }
           open={(kind, period) =>
             go(
               kind === "month"
-                ? { week, view: "month", month: period }
-                : { week: period, view: "entry" },
+                ? { week, view: "month", month: period, returnWeek: week }
+                : { week: period, view: "entry", returnWeek: week },
             )
           }
         />
