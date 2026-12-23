@@ -125,7 +125,7 @@ function TimelineQuestion({
             active
               ? "bg-primary text-primary-foreground"
               : filled
-                ? "bg-[#D1E88A] text-foreground"
+                ? "bg-[#D0F36C] text-foreground"
                 : "bg-muted text-muted-foreground",
           )}
         >
@@ -223,7 +223,10 @@ export function ReflectionTimeline({
   onChange?: (field: keyof Answers, text: string) => void;
 }) {
   return (
-    <Section title={type === "monthly" ? "Итоги месяца" : "Итоги недели"}>
+    <Section
+      className="reflection-section"
+      title={type === "monthly" ? "Итоги месяца" : "Итоги недели"}
+    >
       <ol
         className="reflection-timeline"
         aria-label={type === "monthly" ? "Вопросы месяца" : "Вопросы недели"}

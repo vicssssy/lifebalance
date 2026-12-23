@@ -275,7 +275,7 @@ function ReflectionContent() {
           />
         }
       >
-        <div className="space-y-7">
+        <div className="space-y-6">
           <WeekResults
             type={data.period.reflection_type}
             facts={data.monthlyFacts ?? entry.facts ?? []}

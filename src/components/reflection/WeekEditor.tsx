@@ -14,8 +14,8 @@ import {
 import { usePlannerSource } from "@/hooks/useAppData";
 import { PageContainer, Section } from "@/components/ui/layout";
 import { PrimaryButton } from "@/components/fields";
-import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { NavArrowDown, NavArrowUp } from "@/components/ui/icons";
 import { AppScreen } from "@/components/AppScreen";
 import { ReflectionHeader } from "./ReflectionHeader";
 import {
@@ -42,13 +42,10 @@ export function ExperimentContext({ experiment }: { experiment: PreviousExperime
     ? lines.map((line, index) => {
         const marker = line.match(/^\s*(?:[-–—•*]|\d+[.)])\s+/)?.[0];
         return (
-          <span
-            key={index}
-            className={line.trim() && !marker ? "reflection-intention-line" : undefined}
-          >
+          <span key={index} className={line.trim() ? "reflection-intention-line" : undefined}>
             {marker ? (
               <>
-                <span className="text-primary">{marker}</span>
+                <span className="sr-only">{marker}</span>
                 {line.slice(marker.length)}
               </>
             ) : (
@@ -62,6 +59,7 @@ export function ExperimentContext({ experiment }: { experiment: PreviousExperime
   const { measure, long } = useThreeLineOverflow(content);
   return (
     <Section
+      className="reflection-section reflection-intentions-section"
       title="Что ты хотел/а попробовать"
       action={
         long && (
@@ -74,17 +72,15 @@ export function ExperimentContext({ experiment }: { experiment: PreviousExperime
         )
       }
     >
-      <div className="space-y-2">
+      <div className="reflection-summary-panel space-y-2">
         <p className="text-sm text-muted-foreground">
           {periodLabel(experiment.period, experiment)}
         </p>
-        <div className="border-l-2 border-[#AB9BEA] pl-3">
-          <div className="relative">
-            <AnswerMeasure measure={measure}>{content}</AnswerMeasure>
-            <AnswerText id={id} expanded={expanded || !long}>
-              {content}
-            </AnswerText>
-          </div>
+        <div className="relative">
+          <AnswerMeasure measure={measure}>{content}</AnswerMeasure>
+          <AnswerText id={id} expanded={expanded || !long}>
+            {content}
+          </AnswerText>
         </div>
       </div>
     </Section>
@@ -100,31 +96,42 @@ export function WeekResults({
   provisional?: boolean;
   type: ReflectionType;
 }) {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(false);
   const id = useId();
   const title = type === "monthly" ? "Статистика месяца" : "Статистика недели";
+  const visibleFacts = expanded ? facts : facts.slice(0, 3);
+  const Arrow = expanded ? NavArrowUp : NavArrowDown;
   return (
     <Section
+      className="reflection-section reflection-statistics-section"
       title={title}
       action={
-        <ExpandAnswerButton
-          expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
-          controls={id}
-          label={title.toLowerCase()}
-        />
+        facts.length > 3 && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="reflection-statistics-toggle size-11 shrink-0 text-[#858895] hover:bg-transparent hover:text-[#858895]"
+            aria-expanded={expanded}
+            aria-controls={id}
+            aria-label={`${expanded ? "Свернуть" : "Раскрыть"} ${title.toLowerCase()}`}
+            onClick={() => setExpanded(!expanded)}
+          >
+            <Arrow className="!size-4" aria-hidden />
+          </Button>
+        )
       }
     >
-      <div id={id} hidden={!expanded} className="space-y-3">
+      <div id={id} className="reflection-summary-panel space-y-3">
         {provisional && (
           <p className="text-sm text-muted-foreground">
             Промежуточные итоги. Статистика обновится до конца месяца.
           </p>
         )}
         {facts.length ? (
-          <Card className="rounded-[20px] px-4 shadow-none">
-            {facts.map((f) => (
-              <div key={f.id} className="py-[9px]">
+          <div className="space-y-4">
+            {visibleFacts.map((f) => (
+              <div key={f.id}>
                 <div className="flex items-baseline justify-between gap-3">
                   <span className="min-w-0 break-words font-medium">{f.name}</span>
                   <span
@@ -134,9 +141,9 @@ export function WeekResults({
                     {f.completed} / {f.planned}
                   </span>
                 </div>
-                <div className="mt-2 h-1 overflow-hidden rounded-full bg-secondary" aria-hidden>
+                <div className="mt-2 h-1 overflow-hidden rounded-full bg-[#DADCE3]" aria-hidden>
                   <div
-                    className="h-full rounded-full bg-primary/70"
+                    className="h-full rounded-full bg-[#252630]"
                     style={{
                       width: `${f.planned ? Math.min(100, (f.completed / f.planned) * 100) : 0}%`,
                     }}
@@ -144,7 +151,7 @@ export function WeekResults({
                 </div>
               </div>
             ))}
-          </Card>
+          </div>
         ) : (
           <p className="text-muted-foreground">За эти дни пока нет действий.</p>
         )}
